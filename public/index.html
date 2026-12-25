@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>V380 CCTV Hub — Multi-Camera Live Monitor</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Hidden GPU-accelerated SVG Color Filter LUTs for live video -->
+  <svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true">
+    <defs>
+      <!-- Ironbow Thermal Heatmap -->
+      <filter id="flt-heatmap" color-interpolation-filters="sRGB">
+        <feColorMatrix type="saturate" values="0" result="gray" />
+        <feComponentTransfer in="gray">
+          <feFuncR type="table" tableValues="0.00 0.08 0.30 0.68 0.92 1.00 1.00 1.00" />
+          <feFuncG type="table" tableValues="0.00 0.00 0.02 0.08 0.36 0.68 0.92 1.00" />
+          <feFuncB type="table" tableValues="0.10 0.36 0.58 0.44 0.10 0.00 0.28 1.00" />
+        </feComponentTransfer>
+      </filter>
+
+      <!-- Scientific Jet / Rainbow Heatmap -->
+      <filter id="flt-jet" color-interpolation-filters="sRGB">
+        <feColorMatrix type="saturate" values="0" result="gray" />
+        <feComponentTransfer in="gray">
+          <feFuncR type="table" tableValues="0.00 0.00 0.00 0.25 0.95 1.00 0.85" />
+          <feFuncG type="table" tableValues="0.00 0.18 0.78 1.00 0.90 0.28 0.00" />
+          <feFuncB type="table" tableValues="0.52 1.00 0.95 0.25 0.00 0.00 0.00" />
+        </feComponentTransfer>
+      </filter>
+
+      <!-- Tactical Night Vision Green (NVG) -->
+      <filter id="flt-nvg" color-interpolation-filters="sRGB">
+        <feColorMatrix type="saturate" values="0" result="gray" />
+        <feComponentTransfer in="gray">
+          <feFuncR type="table" tableValues="0.00 0.02 0.07 0.22 0.55" />
+          <feFuncG type="table" tableValues="0.02 0.30 0.66 0.92 1.00" />
+          <feFuncB type="table" tableValues="0.00 0.04 0.10 0.22 0.45" />
+        </feComponentTransfer>
+      </filter>
+
+      <!-- Low-Light Shadow Gamma Lift -->
+      <filter id="flt-lowlight" color-interpolation-filters="sRGB">
+        <feComponentTransfer>
+          <feFuncR type="gamma" amplitude="1.18" exponent="0.58" offset="0.03" />
+          <feFuncG type="gamma" amplitude="1.18" exponent="0.58" offset="0.03" />
+          <feFuncB type="gamma" amplitude="1.18" exponent="0.58" offset="0.03" />
+        </feComponentTransfer>
+      </filter>
+
+      <!-- Warm Amber Monochrome -->
+      <filter id="flt-amber" color-interpolation-filters="sRGB">
+        <feColorMatrix type="saturate" values="0" result="gray" />
+        <feComponentTransfer in="gray">
+          <feFuncR type="table" tableValues="0.02 0.32 0.72 0.98 1.00" />
+          <feFuncG type="table" tableValues="0.01 0.14 0.38 0.68 0.88" />
+          <feFuncB type="table" tableValues="0.00 0.02 0.04 0.12 0.32" />
+        </feComponentTransfer>
+      </filter>
+
+      <!-- Edge / Silhouette Outline Detection -->
+      <filter id="flt-edge" color-interpolation-filters="sRGB">
+        <feColorMatrix type="saturate" values="0" result="gray" />
+        <feConvolveMatrix in="gray" order="3" kernelMatrix="-1 -1 -1 -1 8.4 -1 -1 -1 -1" preserveAlpha="true" />
+      </filter>
+    </defs>
+  </svg>
+
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <h1>V380 CCTV Hub</h1>
+      </div>
+      <div class="stats-pill" id="liveSummary">0 / 0 Live</div>
+      <div class="stats-pill subtle" id="wsBadge">Connecting...</div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="layout-group" role="group" aria-label="Grid layout">
+        <button class="btn-icon active" data-layout="auto" title="Auto Grid">Auto</button>
+        <button class="btn-icon" data-layout="1" title="1x1 View">1×1</button>
+        <button class="btn-icon" data-layout="2" title="2x2 View">2×2</button>
+        <button class="btn-icon" data-layout="3" title="3x3 View">3×3</button>
+      </div>
+      <button class="btn btn-secondary" id="btnCloudPlayback">☁️ Cloud Playback</button>
+      <button class="btn btn-secondary" id="btnMotionLog">Motion Log <span class="badge-count" id="motionCount">0</span></button>
+      <button class="btn btn-secondary" id="btnDiscover">Scan LAN</button>
+      <button class="btn btn-primary" id="btnAddCamera">+ Add CCTV</button>
+    </div>
+  </header>
+
+  <main class="main-wrap">
+    <div class="alert-banner hidden" id="ffmpegAlert">
+      FFmpeg was not detected on PATH. Install FFmpeg to enable live video streaming.
+    </div>
+
+    <section class="empty-state hidden" id="emptyState">
+      <div class="empty-card">
+        <div class="empty-icon">📹</div>
+        <h2>No CCTV Cameras Added Yet</h2>
+        <p>
+          Add V380 / V380 Pro cameras by pasting their QR code (e.g. <code>V380^12345678^...</code>)
+          or Device ID with username &amp; password, or add any RTSP IP camera.
+        </p>
+        <div class="empty-actions">
+          <button class="btn btn-primary" id="btnEmptyAdd">+ Add First Camera</button>
+          <button class="btn btn-secondary" id="btnEmptyDiscover">Scan Local Network</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="camera-grid layout-auto" id="cameraGrid"></section>
+  </main>
+
+  <!-- Add / Edit Camera Modal -->
+  <div class="modal-backdrop hidden" id="cameraModal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-header">
+        <h2 id="modalTitle">Add CCTV Camera</h2>
+        <button class="btn-close" id="btnCloseModal" aria-label="Close">&times;</button>
+      </div>
+
+      <form id="cameraForm" class="modal-body">
+        <input type="hidden" id="editCameraId" />
+
+        <div class="form-group qr-box" id="qrGroup">
+          <label for="qrInput">Quick Paste V380 QR String <span class="hint">(optional — auto-fills ID &amp; model)</span></label>
+          <div class="input-row">
+            <input type="text" id="qrInput" placeholder="V380^12345678^AlT3710D^3^2^1909170001^20240101000000" autocomplete="off" />
+            <button type="button" class="btn btn-secondary btn-sm" id="btnParseQr">Parse</button>
+          </div>
+          <div class="field-note" id="qrParseMsg"></div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="camName">Camera Name</label>
+            <input type="text" id="camName" placeholder="Front Door / Garage / Office" />
+          </div>
+          <div class="form-group">
+            <label for="camProtocol">Protocol / Connection</label>
+            <select id="camProtocol">
+              <option value="v380-auto">V380 Auto (LAN → Cloud Relay)</option>
+              <option value="v380-lan">V380 LAN Direct (Port 8800)</option>
+              <option value="v380-cloud">V380 Cloud Relay (ID + User/Pass)</option>
+              <option value="rtsp">RTSP Camera (Generic / V380 RTSP)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row" id="v380Fields">
+          <div class="form-group">
+            <label for="camDeviceId">V380 Device ID <span class="req">*</span></label>
+            <input type="text" id="camDeviceId" placeholder="12345678" autocomplete="off" />
+          </div>
+          <div class="form-group">
+            <label for="camIp">Camera LAN IP <span class="hint" id="ipHint">(optional in Auto/Cloud)</span></label>
+            <input type="text" id="camIp" placeholder="192.168.1.50" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="form-group hidden" id="rtspFields">
+          <label for="camRtspUrl">RTSP URL or Path <span class="hint">(e.g. rtsp://192.168.1.50:554/live/ch00_1 or /live/ch00_1)</span></label>
+          <input type="text" id="camRtspUrl" placeholder="rtsp://192.168.1.50:554/live/ch00_1" autocomplete="off" />
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="camUsername">Username <span class="hint">(admin or Device ID)</span></label>
+            <input type="text" id="camUsername" value="admin" placeholder="admin or 12345678" autocomplete="username" />
+          </div>
+          <div class="form-group">
+            <label for="camPassword">Password <span class="hint" id="pwHint">(stored encrypted locally)</span></label>
+            <div class="input-row">
+              <input type="password" id="camPassword" placeholder="Camera password" autocomplete="current-password" />
+              <button type="button" class="btn btn-secondary btn-sm" id="btnTogglePw">Show</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-row three-col">
+          <div class="form-group">
+            <label for="camPort">Port</label>
+            <input type="number" id="camPort" value="8800" min="1" max="65535" />
+          </div>
+          <div class="form-group">
+            <label for="camQuality">Stream Quality</label>
+            <select id="camQuality">
+              <option value="hd">HD (Main Stream)</option>
+              <option value="sd">SD (Sub Stream)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="camRenderMode">Browser Playback</label>
+            <select id="camRenderMode">
+              <option value="mse">HD fMP4 (Low CPU)</option>
+              <option value="mjpeg">MJPEG (Max Compat)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-error hidden" id="formError"></div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="btnCancelModal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btnSaveCamera">Add &amp; Stream</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- LAN Discovery Modal -->
+  <div class="modal-backdrop hidden" id="discoverModal">
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h2>Scan LAN for V380 Cameras</h2>
+        <button class="btn-close" id="btnCloseDiscover">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="discover-status" id="discoverStatus">Broadcasting UDP probe on ports 10008/10009...</div>
+        <div class="discover-list" id="discoverList"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="btnRescan">Scan Again</button>
+          <button type="button" class="btn btn-primary" id="btnDoneDiscover">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Motion Events Log Modal -->
+  <div class="modal-backdrop hidden" id="motionModal">
+    <div class="modal modal-wide" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h2>Motion Detection Events</h2>
+        <button class="btn-close" id="btnCloseMotion">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="motion-log-bar">
+          <span class="discover-status" id="motionLogSummary">No motion events recorded yet.</span>
+          <button type="button" class="btn btn-danger btn-sm" id="btnClearMotion">Clear All</button>
+        </div>
+        <div class="motion-events-grid" id="motionEventsGrid"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-primary" id="btnDoneMotion">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- V380 24h Cloud Playback Modal -->
+  <div class="modal-backdrop hidden" id="cloudModal">
+    <div class="modal modal-cloud" role="dialog" aria-modal="true" aria-labelledby="cloudModalTitle">
+      <div class="modal-header">
+        <div class="cloud-header-left">
+          <h2 id="cloudModalTitle">☁️ V380 24h Cloud Playback</h2>
+          <span class="stats-pill subtle" id="cloudAuthBadge">Checking...</span>
+        </div>
+        <div class="cloud-header-right">
+          <button type="button" class="btn btn-secondary btn-sm" id="btnCloudToggleSetup">Token / PCAP Setup</button>
+          <button class="btn-close" id="btnCloseCloud" aria-label="Close">&times;</button>
+        </div>
+      </div>
+
+      <div class="modal-body cloud-modal-body">
+        <!-- Collapsible Auth / PCAP Import Panel -->
+        <div class="cloud-setup-panel hidden" id="cloudSetupPanel">
+          <div class="cloud-setup-grid">
+            <div class="section-card">
+              <div class="section-card-head">
+                <span>1-Click Token Refresh from PCAPdroid</span>
+                <span class="hint">Fastest way when token expires</span>
+              </div>
+              <p class="cloud-setup-hint">
+                Open <strong>Replay → Cloud</strong> in the V380 Pro app while recording in PCAPdroid, then select the <code>.pcap</code> file below. Your token is extracted locally and stored encrypted.
+              </p>
+              <div class="input-row">
+                <input type="file" id="cloudPcapFile" accept=".pcap,.pcapng" class="cloud-file-input" />
+                <button type="button" class="btn btn-primary btn-sm" id="btnCloudImportPcap">Import PCAP</button>
+              </div>
+              <div class="field-note" id="cloudPcapMsg"></div>
+            </div>
+
+            <form class="section-card" id="cloudConfigForm">
+              <div class="section-card-head">
+                <span>Manual Cloud Auth Settings</span>
+                <span class="hint">Stored AES-256-GCM encrypted</span>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label for="cloudUserId">V380 Account User ID</label>
+                  <input type="number" id="cloudUserId" placeholder="1000001" />
+                </div>
+                <div class="form-group">
+                  <label for="cloudAccessToken">Access Token <span class="hint" id="cloudTokenHint"></span></label>
+                  <input type="password" id="cloudAccessToken" placeholder="64-char hex token" autocomplete="off" />
+                </div>
+              </div>
+              <div class="form-row three-col">
+                <div class="form-group">
+                  <label for="cloudStreamPort">Port</label>
+                  <input type="number" id="cloudStreamPort" value="443" min="1" max="65535" />
+                </div>
+                <div class="form-group">
+                  <label for="cloudListHost">List API Host</label>
+                  <input type="text" id="cloudListHost" value="47.75.159.225:8080" />
+                </div>
+                <div class="form-group">
+                  <label for="cloudStreamHost">Stream Server</label>
+                  <input type="text" id="cloudStreamHost" value="47.86.94.130" />
+                </div>
+              </div>
+              <div class="cloud-setup-actions">
+                <span class="field-note" id="cloudConfigMsg"></span>
+                <button type="submit" class="btn btn-secondary btn-sm">Save Auth</button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <!-- Camera & Date Toolbar -->
+        <div class="cloud-toolbar">
+          <div class="cloud-toolbar-group">
+            <label class="cloud-inline-label" for="cloudDeviceSelect">Camera</label>
+            <select id="cloudDeviceSelect" class="cloud-select"></select>
+            <input type="text" id="cloudDeviceCustom" class="cloud-custom-dev hidden" placeholder="Device ID (e.g. 12345678)" />
+          </div>
+          <div class="cloud-toolbar-group">
+            <label class="cloud-inline-label" for="cloudDateSelect">Date</label>
+            <select id="cloudDateSelect" class="cloud-select"></select>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnCloudRefresh">Refresh</button>
+          </div>
+          <div class="cloud-summary-text" id="cloudSummary">Select a camera to browse cloud recordings.</div>
+        </div>
+
+        <div class="form-error hidden" id="cloudError"></div>
+
+        <!-- 24-Hour Interactive Timeline -->
+        <div class="cloud-timeline-wrap">
+          <div class="cloud-timeline-head">
+            <div class="cloud-timeline-title">
+              <strong>24-Hour Timeline</strong>
+              <span class="hint" id="cloudHourFilterLabel">All Hours (click any hour bar to filter)</span>
+              <button type="button" class="chip-btn hidden" id="btnCloudClearHour">Show All Hours</button>
+            </div>
+            <div class="cloud-legend">
+              <span><i class="legend-dot cont"></i> Continuous</span>
+              <span><i class="legend-dot evt"></i> Motion / Event</span>
+            </div>
+          </div>
+          <div class="cloud-timeline-bars" id="cloudTimelineBars"></div>
+        </div>
+
+        <!-- Split View: Video Player + Clip List -->
+        <div class="cloud-workspace">
+          <div class="cloud-player-col">
+            <div class="cloud-video-stage">
+              <video id="cloudVideo" class="cloud-video" controls playsinline></video>
+              <div class="cloud-video-overlay" id="cloudVideoOverlay">
+                <div class="cloud-spinner hidden" id="cloudSpinner"></div>
+                <div id="cloudVideoOverlayMsg">Select a clip on the right to start playback</div>
+              </div>
+            </div>
+
+            <div class="cloud-player-bar">
+              <div class="cloud-now-playing">
+                <strong id="cloudClipTitle">No clip selected</strong>
+                <span id="cloudClipMeta">H.264 720p + AAC Audio</span>
+              </div>
+              <div class="cloud-player-actions">
+                <button type="button" class="chip-btn" id="btnCloudPrev" disabled title="Play chronologically earlier clip">◀ Earlier</button>
+                <button type="button" class="chip-btn" id="btnCloudNext" disabled title="Play chronologically next clip">Later ▶</button>
+                <span class="lb-divider"></span>
+                <div class="cloud-speed-group" role="group" aria-label="Playback speed">
+                  <button type="button" class="chip-btn" data-cloud-speed="0.5">0.5×</button>
+                  <button type="button" class="chip-btn active" data-cloud-speed="1">1×</button>
+                  <button type="button" class="chip-btn" data-cloud-speed="1.5">1.5×</button>
+                  <button type="button" class="chip-btn" data-cloud-speed="2">2×</button>
+                  <button type="button" class="chip-btn" data-cloud-speed="4">4×</button>
+                </div>
+                <button type="button" class="chip-btn active-green" id="btnCloudAutoNext" title="Automatically play the next clip in time when current clip ends">Auto-Next: On</button>
+                <a class="chip-btn hidden" id="btnCloudDownload" download style="text-decoration:none">⬇ Download MP4</a>
+              </div>
+            </div>
+          </div>
+
+          <div class="cloud-list-col">
+            <div class="cloud-list-controls">
+              <div class="cloud-filter-chips">
+                <button type="button" class="chip-btn active" data-cloud-filter="all">All</button>
+                <button type="button" class="chip-btn" data-cloud-filter="event">Motion Events</button>
+                <button type="button" class="chip-btn" data-cloud-filter="cont">Continuous</button>
+              </div>
+              <input type="text" id="cloudTimeSearch" class="cloud-time-search" placeholder="Jump time (e.g. 19:30)" autocomplete="off" />
+            </div>
+            <div class="cloud-clip-list" id="cloudClipList"></div>
+            <button type="button" class="btn btn-secondary btn-sm hidden" id="btnCloudLoadMore">Load More Clips</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Enlarged Motion Snapshot Lightbox (Zoom & Pan) -->
+  <div class="lightbox-backdrop hidden" id="lightboxModal" role="dialog" aria-modal="true" aria-label="Snapshot preview">
+    <div class="lightbox-topbar">
+      <div class="lightbox-info">
+        <strong id="lbTitle">Motion Snapshot</strong>
+        <span id="lbMeta"></span>
+      </div>
+      <div class="lightbox-controls">
+        <button type="button" class="btn btn-secondary btn-sm" id="lbPrev" title="Previous (←)">◀ Prev</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="lbNext" title="Next (→)">Next ▶</button>
+        <span class="lb-divider"></span>
+        <button type="button" class="btn btn-secondary btn-sm" id="lbZoomOut" title="Zoom Out (−)">−</button>
+        <span class="lb-zoom-readout" id="lbZoomVal">100%</span>
+        <button type="button" class="btn btn-secondary btn-sm" id="lbZoomIn" title="Zoom In (+)">+</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="lbZoomReset" title="Fit to Screen (0)">Fit</button>
+        <span class="lb-divider"></span>
+        <a class="btn btn-secondary btn-sm" id="lbDownload" download style="text-decoration:none">Download</a>
+        <button type="button" class="btn-close" id="lbClose" aria-label="Close preview">&times;</button>
+      </div>
+    </div>
+    <div class="lightbox-stage" id="lbStage">
+      <img id="lbImage" class="lightbox-img" alt="Enlarged motion snapshot" draggable="false" />
+    </div>
+    <div class="lightbox-hint">
+      Scroll to zoom · Drag to pan · Double-click to zoom in/out · ← / → to switch events · Esc to close
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

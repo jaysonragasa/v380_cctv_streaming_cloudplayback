@@ -1,0 +1,17 @@
+{
+  "name": "v380-cctv-hub",
+  "version": "1.0.0",
+  "description": "Multi-camera V380 & RTSP CCTV streaming server and web NVR dashboard in Node.js",
+  "main": "src/server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "discover": "node src/cli-discover.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "ws": "^8.18.0"
+  }
+}

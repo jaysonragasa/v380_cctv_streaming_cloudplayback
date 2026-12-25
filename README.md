@@ -1,0 +1,242 @@
+# V380 CCTV Streaming Hub & Cloud Playback (Node.js)
+
+A self-hosted, multi-camera **Node.js NVR web dashboard** for **V380 / V380 Pro** and **RTSP** IP cameras — featuring low-latency live HD streaming, full PTZ & hardware recalibration, spotlight & IR control, GPU thermal/night-vision color filters, live microphone audio, real-time motion detection with zoom/pan snapshot inspection, and a built-in **V380 24h Cloud Playback browser & MP4 player**.
+
+![Multi-Camera Live Dashboard](docs/screenshots/dashboard-live.png)
+
+---
+
+## Features
+
+### 1. Multi-Camera Live Streaming Dashboard
+- **Simultaneous Multi-Camera Grid**: Monitor multiple V380 / V380 Pro and RTSP cameras side-by-side with `Auto`, `1×1`, `2×2`, `3×3`, and **Fullscreen** views.
+- **Low-CPU HD Streaming (MSE fMP4 + MJPEG Fallback)**: Remuxes camera H.264 streams via FFmpeg into fragmented MP4 (`fMP4`) streamed over a single multiplexed WebSocket (`/ws`), with automatic fallback to MJPEG when needed and live HD/SD quality switching.
+- **External Viewer Endpoints**: Exposes per-camera HTTP multipart MJPEG (`/api/cameras/:id/mjpeg`) and live JPEG snapshots (`/api/cameras/:id/snapshot.jpg`) for VLC, OBS, or Home Assistant.
+- **Digital Zoom & Pan on Live Video**: Zoom `1.0×`–`6.0×` (buttons, `+`/`-`, scroll wheel, double-click, or pinch) and drag to pan smoothly across both grid and fullscreen stages.
+
+### 2. Broad V380, V380 Pro & RTSP Compatibility
+- **4 Connection Modes**:
+  - `V380 Auto (LAN → Cloud Relay)` — tries direct LAN first, falls back seamlessly to V380's Cloud Relay (`dispa1.av380.net:8001`).
+  - `V380 LAN Direct (TCP 8800)` — direct local network streaming with zero cloud dependency.
+  - `V380 Cloud Relay` — stream remotely using only Device ID + username/password.
+  - `RTSP` — connect any generic or RTSP-enabled IP camera.
+- **Legacy & Modern Encrypted Firmware**: Supports both older unencrypted V380 cameras (`<= v30`) and newer AES-encrypted V380 Pro streams (`v31/v32`, H.264 & H.265/HEVC) with flow-control ACKs and automatic `admin → Device ID` username fallback.
+- **QR Code Parser & LAN Auto-Discovery**: Paste a sticker QR (`V380^...`), Share QR (`HSS^...`), AP hotspot name (`MV...`), or bare Device ID to auto-fill camera details, or scan your local network over UDP `10008`/`10009` from the UI or CLI (`npm run discover`).
+
+### 3. PTZ Control, Hardware Presets & Native Recalibration
+- **On-Video Translucent PTZ HUD**: Control pan/tilt directly over the video feed (works in both grid view and Fullscreen) with tap-to-nudge and press-and-hold continuous movement plus automatic server-side stop.
+- **6 Hardware Presets & Home Position**: Save and recall up to 6 camera hardware preset positions (`0xAB`), with 1-click **⌂ Home** and **★ Set Home** shortcuts.
+- **Native Hardware PTZ Recalibrate**: Triggers the camera's built-in motorized self-check & recalibration routine (`0xAB / 0x68`).
+- **Extra Camera Controls**: Auto Pan / Auto Tilt cruise, Invert L/R toggle, 180° Image Flip (`0xBE`), and 5-second Alarm Siren (`0xB9`).
+
+### 4. Spotlight, Infrared (IR), GPU Color Filters & Image Tuning
+- **Hardware Spotlight Control (`0xC4`)**: Toggle white spotlight **On**, **Auto**, or **Off**.
+- **Hardware Infrared & Day/Night Mode (`0xC5`)**: Switch between **IR On (Grayscale Night)**, **IR Off (Full Color)**, and **Auto IR**, plus an instant browser-side Color/Grayscale toggle.
+- **9 Real-Time GPU Color Filters**: Normal, **🔥 Ironbow Thermal Heatmap**, **🌈 Jet Thermal**, **🟢 Tactical Night Vision (NVG)**, **⬛ Grayscale**, **⚡ Low-Light Gamma Lift**, **🟠 Warm Amber**, **📐 Edge / Silhouette Detect**, and **🩻 Invert / X-Ray**.
+- **Per-Camera Image Sliders**: Real-time **Exposure (`-2.0` to `+2.0 EV`)**, **Brightness**, **Saturation**, and **Contrast** sliders saved automatically per camera in `localStorage`.
+
+### 5. Real-Time Motion Detection, Snapshot Log & Zoom/Pan Lightbox
+- **Adaptive Background-Subtraction Motion Detection**: Per-camera real-time motion analysis with adjustable sensitivity (`10%–100%`), live motion bounding-box overlays, red alert indicator, and optional Web Audio alert chime.
+- **Persistent Snapshot Archive**: Automatically captures timestamped JPEG event snapshots to `data/motion/` (rolling 60-event archive) viewable from the **Motion Log**.
+- **Interactive Enlarged Snapshot Lightbox**: Click any motion event thumbnail to preview full-screen with smooth **100%–800% zoom**, **click-and-drag pan**, pinch-to-zoom, keyboard navigation (`←`/`→`, `+`/`-`, `0`, `Esc`), and 1-click download.
+
+### 6. Live Camera Microphone Audio
+- **Real-Time 8 kHz Audio Monitoring**: Decrypts V380's `0x1a` G.711 A-law audio frames on the server, streams them over WebSocket, and decodes them in-browser using the Web Audio API with per-camera mute toggle, speaker volume slider, and live RMS audio level meter.
+
+### 7. V380 24h Cloud Playback Browser & Video Player
+- **Browse V380 Cloud Recordings in Your Browser**: Connect directly to V380's 24h Cloud Playback service — no mobile app required.
+- **Interactive 24-Hour Timeline**: Stacked hourly activity bar chart distinguishing **Continuous** (blue) and **Motion / Event** (amber) recordings; click any hour to filter clips immediately.
+- **In-Browser HTML5 MP4 Player**: Downloads raw H.264 + G.711 A-law clips over V380's binary TCP `443` playback protocol, remuxes them via FFmpeg into fast-start `H.264 + AAC` `.mp4` files with HTTP Range scrubbing, and caches the 30 most recent clips locally in `data/cloud_cache/`.
+- **DVR-Style Playback Controls**: Playback speeds (`0.5×`, `1×`, `1.5×`, `2×`, `4×`), **◀ Earlier / Later ▶** clip stepping, **Auto-Next** continuous chronological playback, **All / Motion Events / Continuous** filter chips, **Jump Time** search (`HH:MM`), and 1-click **⬇ Download MP4**.
+- **1-Click PCAP Token Setup & Refresh**: Upload a short `.pcap` / `.pcapng` capture from PCAPdroid to automatically extract and encrypt your V380 Cloud Account ID, session token, and server endpoints.
+
+### 8. Local-First Privacy & Encrypted Credential Storage
+- All camera passwords (`data/cameras.json`) and V380 Cloud access tokens (`data/cloud.json`) are encrypted at rest with **AES-256-GCM** using a locally generated 256-bit key (`data/.secret.key`).
+- Plaintext secrets are never returned by REST APIs or sent to the browser, and the entire `data/` directory is excluded from Git via `.gitignore`.
+
+---
+
+## Screenshots
+
+### Multi-Camera Live Dashboard & On-Video PTZ Controls
+Live side-by-side HD streaming with status badges, resolution/FPS HUD, digital zoom, and translucent on-video PTZ pad (`Home`, `Set`, `Recalibrate`, directional controls):
+![Live Multi-Camera Dashboard](docs/screenshots/dashboard-live.png)
+
+### GPU Color Filters (Thermal Heatmap & Night Vision), Image Sliders & Light / IR Controls
+Left: **🔥 Thermal Heatmap** active with **Filters & Image** sliders (`Exposure`, `Brightness`, `Saturation`, `Contrast`). Right: **🟢 Night Vision** active with hardware **Spotlight (`0xC4`)** and **Infrared (`0xC5`)** controls:
+![Color Filters, Image Sliders, Spotlight and IR Controls](docs/screenshots/controls-filters-light-ir.png)
+
+### Live Camera Microphone, Real-Time Motion Detection & PTZ Presets
+Left: **Motion & Mic** drawer with live 8 kHz camera audio enabled (`🎙 LIVE AUDIO` + level meter) and real-time motion detection controls. Right: **PTZ & Presets** drawer with 6 hardware preset slots, hardware recalibration, cruise sweeps, and siren:
+![Motion Detection, Camera Mic, and PTZ Presets](docs/screenshots/controls-motion-mic-ptz.png)
+
+### Motion Events Log & Zoom/Pan Snapshot Lightbox
+Persistent motion snapshot gallery with timestamps and motion scores — click any capture to inspect in the full-screen zoom-and-pan lightbox (`100%–800%`):
+![Motion Events Log](docs/screenshots/motion-events-log.png)
+![Enlarged Snapshot Lightbox Zoom and Pan](docs/screenshots/motion-lightbox-zoom.png)
+
+### V380 24h Cloud Playback Browser & Video Player
+Interactive 24-hour continuous/motion timeline, filtered clip browser, time jump search, native HTML5 video player with AAC audio, speed controls (`0.5×–4×`), Auto-Next continuous playback, and 1-click MP4 download:
+![V380 24h Cloud Playback Browser](docs/screenshots/cloud-playback.png)
+
+### Quick Add Camera (V380 QR Parser & Multi-Protocol Setup)
+Paste a `V380^...` or `HSS^...` QR string to auto-fill Device ID & model, choose LAN / Auto / Cloud Relay / RTSP, and save encrypted credentials:
+![Add CCTV Camera Modal](docs/screenshots/add-camera-modal.png)
+
+---
+
+## Prerequisites
+
+- **Node.js** `v18+` (tested on Node `v20+` / `v26`)
+- **FFmpeg** installed and available on your system `PATH` (used for H.264/HEVC → fMP4/MJPEG live remuxing and Cloud Playback MP4+AAC remuxing)
+
+---
+
+## Quick Start
+
+```bash
+git clone https://github.com/jaysonragasa/v380_cctv_streaming_cloudplayback.git
+cd v380_cctv_streaming_cloudplayback
+npm install
+npm start
+```
+
+Open **http://127.0.0.1:3000** in your browser.
+
+### Environment Variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `3000` | HTTP & WebSocket server port |
+| `HOST` | `127.0.0.1` | Bind address (set `0.0.0.0` to view from other devices on your LAN) |
+
+### NPM Scripts
+
+| Command | Description |
+| --- | --- |
+| `npm start` | Start the web dashboard and CCTV streaming server |
+| `npm run dev` | Start with Node's `--watch` auto-reload during development |
+| `npm run discover` | Scan your local network (UDP `10008`/`10009`) for V380 cameras via CLI |
+| `npm test` | Run all unit & end-to-end streaming / cloud playback tests |
+
+---
+
+## Adding Your V380 Camera
+
+1. Make sure your camera is connected to your router's Wi-Fi (or connect your PC directly to the camera's `MV...` AP hotspot for direct LAN access).
+2. Click **Scan LAN** to auto-detect V380 cameras on your network, or click **+ Add CCTV** and paste your camera's QR code (`V380^...`, `HSS^...`, or Device ID).
+3. Enter your camera's **Username** (`admin` or your numeric Device ID for newer V380 Pro firmware — the client also automatically retries with Device ID if `admin` is rejected) and **Password**.
+4. Click **Add & Stream**.
+
+---
+
+## Setting Up V380 24h Cloud Playback
+
+If you have an active V380 Cloud Storage / 24h Playback subscription:
+
+1. Install **PCAPdroid** (no root required) on the phone running the **V380 Pro** app.
+2. Start a capture targeting **V380 Pro**, open your camera in V380 Pro, tap **Replay → Cloud**, and tap any cloud clip for 2–3 seconds, then stop and save the `.pcap` file.
+3. In the dashboard, click **☁️ Cloud Playback → Token / PCAP Setup**, choose your `.pcap` file, and click **Import PCAP**.
+4. Your V380 Account ID, session token, list server, and playback server are extracted locally, encrypted with AES-256-GCM into `data/cloud.json`, and immediately ready for browsing and MP4 playback.
+
+> **Note on Token Expiry:** V380's cloud `access_token` is an account session token issued when you sign into V380 Pro. If you log out or V380 rotates your session, simply capture a fresh 2-second `.pcap` and re-upload it in **Token / PCAP Setup** (no server restart required).
+
+---
+
+## Keyboard Shortcuts
+
+### Live Video (Selected Camera or Fullscreen)
+
+| Key | Action |
+| --- | --- |
+| `↑` `↓` `←` `→` or `W` `A` `S` `D` | Pan & tilt camera (hold to move, release to stop) |
+| `Space` | Stop PTZ movement / cruise |
+| `H` | Return to saved Home position (Preset #1) |
+| `+` / `−` / `0` | Digital zoom in / zoom out / reset (`1.0×`) |
+| `Double-Click` / `Drag` | Toggle zoom (`2.5×` ↔ `1.0×`) and pan zoomed video |
+
+### Motion Snapshot Lightbox
+
+| Key | Action |
+| --- | --- |
+| `←` / `→` | Previous / Next motion snapshot |
+| `+` / `−` / `0` or `Scroll` | Zoom in / zoom out (`100%–800%`) / Fit to screen |
+| `Drag` | Pan zoomed snapshot |
+| `Esc` | Close lightbox or active modal |
+
+---
+
+## REST API & WebSocket Summary
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /api/health` | Server uptime, FFmpeg status, camera & live stream counts |
+| `GET /api/discover` | UDP LAN scan (`10008`/`10009`) for V380 cameras |
+| `POST /api/qr/parse` | Parse `V380^`, `HSS^`, `MV...`, or numeric Device ID |
+| `GET / POST /api/cameras` | List cameras (sanitized) or add a new camera |
+| `PATCH / DELETE /api/cameras/:id` | Update camera settings or remove a camera |
+| `POST /api/cameras/:id/{start,stop,restart}` | Control camera streaming session |
+| `POST /api/cameras/:id/control` | Send V380 commands (`ptz_*`, `light_*`, `image_*`, `siren_*`) |
+| `POST /api/cameras/:id/mic` | Enable or disable live G.711 A-law microphone streaming |
+| `GET /api/cameras/:id/snapshot.jpg` | Live JPEG frame snapshot |
+| `GET /api/cameras/:id/mjpeg` | Multipart MJPEG stream for external clients (VLC / Home Assistant) |
+| `GET / DELETE /api/motion/events` | List or clear recorded motion events |
+| `GET /api/motion/events/:eventId/image.jpg` | Serve saved motion snapshot JPEG |
+| `GET / POST /api/cloud/config` | View sanitized cloud auth status or save manual config |
+| `POST /api/cloud/import-pcap` | Upload `.pcap` / `.pcapng` to extract & save encrypted cloud auth |
+| `GET /api/cloud/:deviceId/dates` | List available cloud recording dates |
+| `GET /api/cloud/:deviceId/clips?date=YYYY-MM-DD` | List all clips & 24-hour timeline summary for a date |
+| `GET /api/cloud/:deviceId/clips/:clipId/video.mp4` | Stream or download (`?download=1`) cached H.264+AAC MP4 clip |
+| `WS /ws` | Multiplexed JSON control/status + binary frames (`1`=init, `2`=segment, `3`=jpeg, `4`=audio) |
+
+---
+
+## Project Structure
+
+```text
+├── public/
+│   ├── index.html             # Single-page dashboard, SVG GPU filter LUTs, modals & lightbox
+│   ├── styles.css             # Dark-mode responsive layout, timeline, player & HUD styles
+│   └── app.js                 # MSE/MJPEG player, Web Audio A-law decoder, motion detector, PTZ & Cloud UI
+├── src/
+│   ├── server.js              # Express v5 REST API + multiplexed WebSocket server
+│   ├── cli-discover.js        # CLI UDP LAN scanner
+│   ├── storage/
+│   │   ├── cameraStore.js     # AES-256-GCM encrypted camera config store (data/cameras.json)
+│   │   ├── cloudStore.js      # AES-256-GCM encrypted Cloud auth store + PCAP extractor (data/cloud.json)
+│   │   └── motionStore.js     # Rolling 60-event motion log & JPEG snapshot storage (data/motion/)
+│   ├── stream/
+│   │   ├── cameraSession.js   # Per-camera V380/RTSP -> FFmpeg fMP4/MJPEG + audio pipeline
+│   │   ├── mp4BoxSplitter.js  # ISO BMFF fMP4 box parser & avcC MIME extractor
+│   │   └── streamManager.js   # Multi-camera lifecycle & event fan-out manager
+│   └── v380/
+│       ├── client.js          # V380 TCP 8800 protocol client (v<=30 & encrypted v31/v32 + audio)
+│       ├── commands.js        # Verified V380 control opcodes (PTZ, Presets/Recalibrate, Light, IR, Flip, Siren)
+│       ├── cloudDispatch.js   # V380 Cloud Relay resolver (dispa1.av380.net:8001)
+│       ├── cloudPlayback.js   # V380 24h Cloud list client (hedged pagination) & TCP 443 -> MP4 cache
+│       ├── discovery.js       # Multi-NIC UDP 10008/10009 broadcast discovery
+│       └── qrParser.js        # V380^ sticker QR, HSS^ share QR & MV SSID parser
+├── test/
+│   └── v380.test.js           # Unit & end-to-end streaming, crypto, PTZ, audio & cloud playback tests
+├── docs/screenshots/          # Dashboard, controls, motion & cloud playback screenshots
+├── package.json
+└── LICENSE                    # GNU GPL v3.0
+```
+
+---
+
+## Running Tests
+
+```bash
+npm test
+```
+
+The test suite spins up mock encrypted V380 cameras, mock V380 Cloud HTTP/TCP servers, and a live Express/WebSocket server to verify QR parsing, AES crypto, multi-camera fMP4 & MJPEG streaming, PTZ/Recalibrate/Light/IR opcodes, G.711 A-law mic streaming, motion snapshot persistence, PCAP token extraction, and Cloud Playback MP4 remuxing + disk caching.
+
+---
+
+## Disclaimer & License
+
+This project is an independent open-source implementation intended for viewing and managing **your own** V380 / RTSP cameras and cloud recordings. It is not affiliated with or endorsed by Macrovideo / V380.
+
+Licensed under the **GNU General Public License v3.0** — see [LICENSE](LICENSE) for details.
