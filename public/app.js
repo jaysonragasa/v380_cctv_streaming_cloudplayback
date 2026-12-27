@@ -7,6 +7,10 @@ const WS_FRAME_AUDIO = 4;
 
 const STORAGE_IMAGE_KEY = 'v380_hub_image_prefs_v1';
 const STORAGE_MOTION_KEY = 'v380_hub_motion_prefs_v1';
+const STORAGE_AMP_KEY = 'v380_hub_amp_prefs_v2';
+const STORAGE_CLOUD_FX_KEY = 'v380_hub_cloud_fx_v2';
+const STORAGE_MINIMIZED_KEY = 'v380_hub_minimized_v1';
+const STORAGE_VTABS_KEY = 'v380_hub_vtabs_v1';
 
 const COLOR_FILTERS = [
   { id: 'normal', label: 'Normal', css: '' },
@@ -31,10 +35,63 @@ const DEFAULT_IMAGE_PREF = {
 const DEFAULT_MOTION_PREF = {
   enabled: false,
   sensitivity: 55, // 10..100 (higher = more sensitive)
-  showBoxes: true,
+  showBoxes: false,
+  showFlow: true,
+  showVector: false,
   beep: false,
   autoSnapshot: true,
 };
+
+const DEFAULT_AMP_PREF = {
+  enabled: false,
+  quality: 'hd', // 'hd' (WebGL native full-HD GPU) | 'sd' (fast 448x252 CPU)
+  strength: 7, // 1..50 (alpha magnification factor)
+  speed: 45, // 10..95 (temporal frequency band: slow sway -> fast vibration)
+  noiseGate: 5, // 0..25 (suppresses H.264 compression grain)
+  smooth: 2, // 0..2 (0 = Off, 1 = Low, 2 = High)
+  mode: 'phase', // 'phase' (MIT Riesz Pyramid) | 'warp' (pixel warp) | 'vibration' (heat map)
+  vibDimBg: true, // dim background in Vibration Map mode (toggle off for full-brightness video)
+  pitchUm: 2.8, // camera sensor pixel pitch p (µm)
+  distanceM: 3.0, // distance D from lens to target (m)
+  focalMm: 3.6, // lens focal length f (mm)
+};
+
+function normalizeAmpQuality(q) {
+  return q === 'sd' ? 'sd' : 'hd';
+}
+
+function normalizeAmpMode(mode) {
+  if (mode === 'warp' || mode === 'vibration' || mode === 'phase') return mode;
+  return 'phase'; // upgrade legacy 'eulerian' to MIT Riesz Phase-Based
+}
+
+function formatPhysicalDisplacement(pxSensor, pref) {
+  const p = Math.max(0.5, Number(pref.pitchUm) || 2.8);
+  const D = Math.max(0.1, Number(pref.distanceM) || 3.0);
+  const f = Math.max(0.5, Number(pref.focalMm) || 3.6);
+  // ΔX_real (mm) = Δx_pixel * (p [µm] * D [m] / f [mm])
+  const mm = pxSensor * ((p * D) / f);
+  if (mm < 0.005) return '0.00 px · 0 µm';
+  if (mm < 1.0) return `${pxSensor.toFixed(2)} px · ${Math.round(mm * 1000)} µm`;
+  return `${pxSensor.toFixed(2)} px · ${mm.toFixed(2)} mm`;
+}
+
+function formatMotionDirection(dx, dy) {
+  const angle = Math.atan2(dy, dx); // radians, +x right, +y down
+  const octant = Math.round(angle / (Math.PI / 4));
+  const map = {
+    0: '→ Right',
+    1: '↘ Down-Right',
+    2: '↓ Down',
+    3: '↙ Down-Left',
+    4: '← Left',
+    '-4': '← Left',
+    '-3': '↖ Up-Left',
+    '-2': '↑ Up',
+    '-1': '↗ Up-Right',
+  };
+  return map[octant] || '';
+}
 
 // Precomputed ITU-T G.711 A-law -> Float32 PCM table
 const ALAW_TABLE = new Float32Array(256);
@@ -68,10 +125,16 @@ function saveJsonPref(key, obj) {
 const state = {
   cameras: new Map(), // id -> camera object with status
   players: new Map(), // id -> MsePlayer
+  webcamPlayers: new Map(), // id -> WebcamPlayer
   audioPlayers: new Map(), // id -> AlawAudioPlayer
   motionDetectors: new Map(), // id -> MotionDetector
+  motionAmplifiers: new Map(), // id -> MotionAmplifier
   blobUrls: new Map(), // id -> latest MJPEG objectURL
   openControls: new Set(),
+  minimizedCams: new Set(Array.isArray(loadJsonPref(STORAGE_MINIMIZED_KEY)) ? loadJsonPref(STORAGE_MINIMIZED_KEY) : []),
+  vtabsEnabled: localStorage.getItem(STORAGE_VTABS_KEY) !== '0', // Enabled by default (Windows taskbar style)
+  gridLayout: 'auto',
+  draggedCamId: null,
   activeTab: new Map(), // id -> 'ptz' | 'light' | 'filters' | 'motion'
   ptzOverlayHidden: new Set(),
   invertLr: new Set(),
@@ -81,7 +144,10 @@ const state = {
   hwStates: new Map(), // id -> { light: '', ir: '' }
   imagePrefs: loadJsonPref(STORAGE_IMAGE_KEY),
   motionPrefs: loadJsonPref(STORAGE_MOTION_KEY),
+  ampPrefs: loadJsonPref(STORAGE_AMP_KEY),
   motionEvents: [],
+  soundActivity: new Map(), // id -> { level, excess, active, bars, ts }
+  topSoundCameraId: null,
   toastTimers: new Map(),
   selectedCameraId: null,
   activeKeyDir: null,
@@ -93,8 +159,17 @@ const state = {
 const els = {
   grid: document.getElementById('cameraGrid'),
   emptyState: document.getElementById('emptyState'),
+  allMinimizedState: document.getElementById('allMinimizedState'),
+  minimizedDock: document.getElementById('minimizedDock'),
+  btnVerticalTabs: document.getElementById('btnVerticalTabs'),
+  vtabsSidebar: document.getElementById('vtabsSidebar'),
+  vtabsList: document.getElementById('vtabsList'),
+  btnVtabRestoreAll: document.getElementById('btnVtabRestoreAll'),
   liveSummary: document.getElementById('liveSummary'),
   wsBadge: document.getElementById('wsBadge'),
+  soundSourceBadge: document.getElementById('soundSourceBadge'),
+  soundSourceEq: document.getElementById('soundSourceEq'),
+  soundSourceText: document.getElementById('soundSourceText'),
   ffmpegAlert: document.getElementById('ffmpegAlert'),
   motionCount: document.getElementById('motionCount'),
 
@@ -111,6 +186,13 @@ const els = {
   camProtocol: document.getElementById('camProtocol'),
   v380Fields: document.getElementById('v380Fields'),
   rtspFields: document.getElementById('rtspFields'),
+  webcamFields: document.getElementById('webcamFields'),
+  authFields: document.getElementById('authFields'),
+  streamOptionFields: document.getElementById('streamOptionFields'),
+  camWebcamDevice: document.getElementById('camWebcamDevice'),
+  camWebcamRes: document.getElementById('camWebcamRes'),
+  btnDetectWebcams: document.getElementById('btnDetectWebcams'),
+  webcamDetectMsg: document.getElementById('webcamDetectMsg'),
   camDeviceId: document.getElementById('camDeviceId'),
   camIp: document.getElementById('camIp'),
   ipHint: document.getElementById('ipHint'),
@@ -146,8 +228,15 @@ const els = {
   lbPrev: document.getElementById('lbPrev'),
   lbNext: document.getElementById('lbNext'),
 
-  // Cloud Playback modal
+  // Cloud Playback floating window
   cloudModal: document.getElementById('cloudModal'),
+  cloudWindowHeader: document.getElementById('cloudWindowHeader'),
+  btnCloudMinimize: document.getElementById('btnCloudMinimize'),
+  btnCloudMaximize: document.getElementById('btnCloudMaximize'),
+  cloudMiniBar: document.getElementById('cloudMiniBar'),
+  cloudMiniTitle: document.getElementById('cloudMiniTitle'),
+  btnCloudRestore: document.getElementById('btnCloudRestore'),
+  btnCloudMiniClose: document.getElementById('btnCloudMiniClose'),
   cloudAuthBadge: document.getElementById('cloudAuthBadge'),
   cloudSetupPanel: document.getElementById('cloudSetupPanel'),
   cloudPcapFile: document.getElementById('cloudPcapFile'),
@@ -169,6 +258,10 @@ const els = {
   btnCloudClearHour: document.getElementById('btnCloudClearHour'),
   cloudTimelineBars: document.getElementById('cloudTimelineBars'),
   cloudVideo: document.getElementById('cloudVideo'),
+  cloudAmpCanvas: document.getElementById('cloudAmpCanvas'),
+  cloudMotionCanvas: document.getElementById('cloudMotionCanvas'),
+  cloudMotionPill: document.getElementById('cloudMotionPill'),
+  cloudHudAmp: document.getElementById('cloudHudAmp'),
   cloudVideoOverlay: document.getElementById('cloudVideoOverlay'),
   cloudSpinner: document.getElementById('cloudSpinner'),
   cloudVideoOverlayMsg: document.getElementById('cloudVideoOverlayMsg'),
@@ -177,6 +270,30 @@ const els = {
   btnCloudPrev: document.getElementById('btnCloudPrev'),
   btnCloudNext: document.getElementById('btnCloudNext'),
   btnCloudAutoNext: document.getElementById('btnCloudAutoNext'),
+  btnCloudMotion: document.getElementById('btnCloudMotion'),
+  btnCloudMotionPane: document.getElementById('btnCloudMotionPane'),
+  btnCloudAmp: document.getElementById('btnCloudAmp'),
+  btnCloudAmpPane: document.getElementById('btnCloudAmpPane'),
+  btnCloudFxPanel: document.getElementById('btnCloudFxPanel'),
+  cloudFxPanel: document.getElementById('cloudFxPanel'),
+  cloudMotionScore: document.getElementById('cloudMotionScore'),
+  cloudMotionMeter: document.getElementById('cloudMotionMeter'),
+  cloudMotSens: document.getElementById('cloudMotSens'),
+  cloudMotSensVal: document.getElementById('cloudMotSensVal'),
+  cloudAmpStrength: document.getElementById('cloudAmpStrength'),
+  cloudAmpStrengthVal: document.getElementById('cloudAmpStrengthVal'),
+  cloudAmpSpeed: document.getElementById('cloudAmpSpeed'),
+  cloudAmpSpeedVal: document.getElementById('cloudAmpSpeedVal'),
+  cloudAmpNoiseGate: document.getElementById('cloudAmpNoiseGate'),
+  cloudAmpNoiseGateVal: document.getElementById('cloudAmpNoiseGateVal'),
+  cloudAmpSmooth: document.getElementById('cloudAmpSmooth'),
+  cloudAmpSmoothVal: document.getElementById('cloudAmpSmoothVal'),
+  cloudAmpDisp: document.getElementById('cloudAmpDisp'),
+  cloudAmpPitch: document.getElementById('cloudAmpPitch'),
+  cloudAmpDist: document.getElementById('cloudAmpDist'),
+  cloudAmpFocal: document.getElementById('cloudAmpFocal'),
+  btnCloudAmpReset: document.getElementById('btnCloudAmpReset'),
+  btnCloudVibDim: document.getElementById('btnCloudVibDim'),
   btnCloudDownload: document.getElementById('btnCloudDownload'),
   cloudTimeSearch: document.getElementById('cloudTimeSearch'),
   cloudClipList: document.getElementById('cloudClipList'),
@@ -194,7 +311,12 @@ function setImagePref(cameraId, patch) {
 }
 
 function getMotionPref(cameraId) {
-  return { ...DEFAULT_MOTION_PREF, ...(state.motionPrefs[cameraId] || {}) };
+  return {
+    ...DEFAULT_MOTION_PREF,
+    ...(state.motionPrefs[cameraId] || {}),
+    showBoxes: false,
+    showVector: false,
+  };
 }
 
 function setMotionPref(cameraId, patch) {
@@ -202,6 +324,61 @@ function setMotionPref(cameraId, patch) {
   saveJsonPref(STORAGE_MOTION_KEY, state.motionPrefs);
   const det = state.motionDetectors.get(cameraId);
   if (det) det.updateConfig(state.motionPrefs[cameraId]);
+}
+
+function getAmpPref(cameraId) {
+  const merged = { ...DEFAULT_AMP_PREF, ...(state.ampPrefs[cameraId] || {}) };
+  merged.mode = normalizeAmpMode(merged.mode);
+  merged.quality = normalizeAmpQuality(merged.quality);
+  return merged;
+}
+
+function formatAmpSpeedLabel(speed) {
+  if (speed <= 25) return `${speed}% (Slow)`;
+  if (speed >= 70) return `${speed}% (Fast)`;
+  return `${speed}% (Med)`;
+}
+
+function formatAmpSmoothLabel(smooth) {
+  if (smooth <= 0) return 'Off';
+  if (smooth === 1) return 'Low';
+  return 'High';
+}
+
+function setAmpPref(cameraId, patch) {
+  const next = { ...getAmpPref(cameraId), ...patch };
+  state.ampPrefs[cameraId] = next;
+  saveJsonPref(STORAGE_AMP_KEY, state.ampPrefs);
+  const amp = state.motionAmplifiers.get(cameraId);
+  if (amp) amp.updateConfig(next);
+
+  const card = els.grid.querySelector(`[data-cam-id="${cameraId}"]`);
+  if (card) {
+    const tbBtn = card.querySelector('.cam-toolbar [data-action="toggle-amp"]');
+    const paneBtn = card.querySelector('[data-role="amp-toggle-btn"]');
+    const hudAmp = card.querySelector('[data-role="hud-amp"]');
+    if (tbBtn) {
+      tbBtn.classList.toggle('active-purple', next.enabled);
+      tbBtn.textContent = next.enabled ? `⚡ Amp ${next.strength}×` : '⚡ Amplify';
+    }
+    if (paneBtn) {
+      paneBtn.classList.toggle('active-purple', next.enabled);
+      paneBtn.textContent = next.enabled ? 'Disable Amplify' : 'Enable Amplify';
+    }
+    if (hudAmp) {
+      const qTag = next.quality === 'sd' ? 'SD' : 'HD';
+      hudAmp.classList.toggle('hidden', !next.enabled);
+      hudAmp.textContent =
+        next.mode === 'vibration'
+          ? `🔬 VIB ${next.strength}× ${qTag}`
+          : next.mode === 'warp'
+            ? `🌊 WARP ${next.strength}× ${qTag}`
+            : `✨ PHASE ${next.strength}× ${qTag}`;
+    }
+    for (const qb of card.querySelectorAll('[data-amp-quality]')) {
+      qb.classList.toggle('active', qb.dataset.ampQuality === next.quality);
+    }
+  }
 }
 
 function buildFilterCss(pref) {
@@ -219,10 +396,11 @@ function buildFilterCss(pref) {
 function applyImageStyle(cameraId) {
   const card = els.grid.querySelector(`[data-cam-id="${cameraId}"]`);
   if (!card) return;
-  const media = card.querySelector('.cam-video, .cam-mjpeg');
-  if (!media) return;
   const pref = getImagePref(cameraId);
-  media.style.filter = buildFilterCss(pref);
+  const css = buildFilterCss(pref);
+  for (const media of card.querySelectorAll('.cam-video, .cam-mjpeg, .amp-canvas')) {
+    media.style.filter = css;
+  }
 
   // Update active filter badge in HUD
   const filterHud = card.querySelector('[data-role="hud-filter"]');
@@ -252,6 +430,10 @@ class AlawAudioPlayer {
     this.nextTime = 0;
     this.volume = (state.volumes.get(cameraId) ?? 80) / 100;
     this.active = false;
+    this.noiseFloor = null;
+    this.holdUntil = 0;
+    this.lastPacketAt = 0;
+    this.decayTimer = null;
   }
 
   ensureContext() {
@@ -272,13 +454,30 @@ class AlawAudioPlayer {
 
   enable() {
     this.active = true;
+    this.noiseFloor = null;
+    this.holdUntil = 0;
     this.ensureContext();
+    if (!this.decayTimer) {
+      this.decayTimer = setInterval(() => {
+        if (!this.active) return;
+        const now = Date.now();
+        if (now - this.lastPacketAt > 400 && this.onLevel) {
+          this.onLevel({ level: 0, excess: 0, active: now < this.holdUntil, bars: [12, 12, 12, 12] });
+        }
+      }, 220);
+    }
   }
 
   disable() {
     this.active = false;
     this.nextTime = 0;
-    if (this.onLevel) this.onLevel(0);
+    this.noiseFloor = null;
+    this.holdUntil = 0;
+    if (this.decayTimer) {
+      clearInterval(this.decayTimer);
+      this.decayTimer = null;
+    }
+    if (this.onLevel) this.onLevel({ level: 0, excess: 0, active: false, bars: [12, 12, 12, 12] });
     if (this.ctx) {
       this.ctx.close().catch(() => {});
       this.ctx = null;
@@ -295,30 +494,62 @@ class AlawAudioPlayer {
 
   pushAlaw(bytes) {
     if (!this.active || !bytes || bytes.length === 0) return;
-    if (!this.ensureContext() || !this.ctx || this.ctx.state !== 'running') return;
 
     const len = bytes.length;
-    const buffer = this.ctx.createBuffer(1, len, 8000);
-    const channel = buffer.getChannelData(0);
+    const pcm = new Float32Array(len);
     let sumSq = 0;
+    const bandSums = [0, 0, 0, 0];
+    const bandCounts = [0, 0, 0, 0];
     for (let i = 0; i < len; i++) {
       const s = ALAW_TABLE[bytes[i]];
-      channel[i] = s;
-      sumSq += s * s;
+      pcm[i] = s;
+      const sq = s * s;
+      sumSq += sq;
+      const bi = Math.min(3, Math.floor((i * 4) / len));
+      bandSums[bi] += sq;
+      bandCounts[bi] += 1;
     }
 
     const rms = Math.sqrt(sumSq / len);
-    if (this.onLevel) {
-      this.onLevel(Math.min(100, Math.round(rms * 340)));
+    const level = Math.min(100, Math.round(rms * 340));
+    const bars = bandSums.map((bSum, idx) => {
+      const bRms = bandCounts[idx] > 0 ? Math.sqrt(bSum / bandCounts[idx]) : 0;
+      return Math.max(15, Math.min(100, Math.round(bRms * 380)));
+    });
+
+    const now = Date.now();
+    this.lastPacketAt = now;
+    if (this.noiseFloor === null) {
+      this.noiseFloor = Math.min(level, 22);
+    } else if (level <= this.noiseFloor + 10) {
+      this.noiseFloor = this.noiseFloor * 0.94 + level * 0.06;
+    } else {
+      this.noiseFloor = this.noiseFloor * 0.996 + level * 0.004;
     }
+
+    const excess = Math.max(0, level - this.noiseFloor);
+    const instantActive = level >= 12 && (excess >= 8 || level >= 36);
+    if (instantActive) {
+      this.holdUntil = now + 1150;
+    }
+    const isActive = instantActive || now < this.holdUntil;
+
+    if (this.onLevel) {
+      this.onLevel({ level, excess, active: isActive, bars });
+    }
+
+    if (!this.ensureContext() || !this.ctx || this.ctx.state !== 'running') return;
+
+    const buffer = this.ctx.createBuffer(1, len, 8000);
+    buffer.getChannelData(0).set(pcm);
 
     const src = this.ctx.createBufferSource();
     src.buffer = buffer;
     src.connect(this.gainNode);
 
-    const now = this.ctx.currentTime;
-    if (this.nextTime < now || this.nextTime > now + 0.4) {
-      this.nextTime = now + 0.08;
+    const audioNow = this.ctx.currentTime;
+    if (this.nextTime < audioNow || this.nextTime > audioNow + 0.4) {
+      this.nextTime = audioNow + 0.08;
     }
     src.start(this.nextTime);
     this.nextTime += buffer.duration;
@@ -362,11 +593,13 @@ function playMotionBeep() {
  * Per-camera adaptive background-subtraction motion detector running on a 160x90 offscreen canvas.
  */
 class MotionDetector {
-  constructor(cameraId, getMediaEl, overlayCanvas, config) {
+  constructor(cameraId, getMediaEl, overlayCanvas, config, options = {}) {
     this.cameraId = cameraId;
     this.getMediaEl = getMediaEl;
     this.overlayCanvas = overlayCanvas;
     this.config = { ...DEFAULT_MOTION_PREF, ...config };
+    this.playbackMode = Boolean(options.playbackMode);
+    this.onMetrics = typeof options.onMetrics === 'function' ? options.onMetrics : null;
 
     this.sampleW = 160;
     this.sampleH = 90;
@@ -376,9 +609,21 @@ class MotionDetector {
     this.workCtx = this.workCanvas.getContext('2d', { willReadFrequently: true });
 
     this.bgLuma = null;
+    this.prevLuma = null;
+    this.currLuma = null;
+    this.smoothPrev = null;
+    this.smoothCurr = null;
+    this.flowCols = 20;
+    this.flowRows = 11;
+    this.flowVx = new Float32Array(this.flowCols * this.flowRows);
+    this.flowVy = new Float32Array(this.flowCols * this.flowRows);
     this.timer = null;
     this.lastEventAt = 0;
     this.alertClearTimer = null;
+    this.trail = []; // [{ x, y, ts, triggered }] in 640x360 overlay coords
+    this.velX = 0;
+    this.velY = 0;
+    this.lastDirLabel = '';
 
     if (this.config.enabled) this.start();
   }
@@ -390,7 +635,7 @@ class MotionDetector {
       this.start();
     } else if (!this.config.enabled && wasEnabled) {
       this.stop();
-    } else if (!this.config.showBoxes) {
+    } else if (!this.config.showBoxes && !this.config.showVector && !this.config.showFlow) {
       this.clearOverlay();
     }
   }
@@ -398,7 +643,17 @@ class MotionDetector {
   start() {
     if (this.timer) return;
     this.bgLuma = null;
-    this.timer = setInterval(() => this.tick(), 250);
+    this.prevLuma = null;
+    this.currLuma = null;
+    this.smoothPrev = null;
+    this.smoothCurr = null;
+    this.flowVx.fill(0);
+    this.flowVy.fill(0);
+    this.trail = [];
+    this.velX = 0;
+    this.velY = 0;
+    this.lastDirLabel = '';
+    this.timer = setInterval(() => this.tick(), 120);
   }
 
   stop() {
@@ -407,8 +662,55 @@ class MotionDetector {
       this.timer = null;
     }
     this.bgLuma = null;
+    this.prevLuma = null;
+    this.currLuma = null;
+    this.smoothPrev = null;
+    this.smoothCurr = null;
+    this.flowVx.fill(0);
+    this.flowVy.fill(0);
+    this.trail = [];
+    this.velX = 0;
+    this.velY = 0;
+    this.lastDirLabel = '';
     this.clearOverlay();
-    this.setAlertState(false, 0);
+    this.setAlertState(false, 0, '');
+  }
+
+  boxBlur3x3(src, dst) {
+    const w = this.sampleW;
+    const h = this.sampleH;
+    for (let y = 0; y < h; y++) {
+      const y0 = y > 0 ? y - 1 : 0;
+      const y2 = y < h - 1 ? y + 1 : h - 1;
+      const r0 = y0 * w;
+      const r1 = y * w;
+      const r2 = y2 * w;
+      for (let x = 0; x < w; x++) {
+        const x0 = x > 0 ? x - 1 : 0;
+        const x2 = x < w - 1 ? x + 1 : w - 1;
+        dst[r1 + x] =
+          (src[r0 + x0] + src[r0 + x] + src[r0 + x2] +
+            src[r1 + x0] + src[r1 + x] + src[r1 + x2] +
+            src[r2 + x0] + src[r2 + x] + src[r2 + x2]) /
+          9;
+      }
+    }
+  }
+
+  resetState() {
+    this.bgLuma = null;
+    this.prevLuma = null;
+    this.currLuma = null;
+    this.smoothPrev = null;
+    this.smoothCurr = null;
+    this.flowVx.fill(0);
+    this.flowVy.fill(0);
+    this.trail = [];
+    this.velX = 0;
+    this.velY = 0;
+    this.lastDirLabel = '';
+    this.clearOverlay();
+    this.setAlertState(false, 0, '');
   }
 
   clearOverlay() {
@@ -417,7 +719,11 @@ class MotionDetector {
     if (ctx) ctx.clearRect(0, 0, this.overlayCanvas.width, this.overlayCanvas.height);
   }
 
-  setAlertState(triggered, scorePct) {
+  setAlertState(triggered, scorePct, dirLabel = '') {
+    if (this.playbackMode) {
+      if (this.onMetrics) this.onMetrics({ triggered, scorePct, dirLabel });
+      return;
+    }
     const card = els.grid.querySelector(`[data-cam-id="${this.cameraId}"]`);
     if (!card) return;
     const pill = card.querySelector('[data-role="motion-pill"]');
@@ -425,19 +731,33 @@ class MotionDetector {
     const scoreText = card.querySelector('[data-role="motion-score"]');
 
     if (meter) meter.style.width = `${Math.min(100, Math.round(scorePct * 3.5))}%`;
-    if (scoreText) scoreText.textContent = `${scorePct.toFixed(1)}%`;
+    if (scoreText) {
+      scoreText.textContent = dirLabel ? `${scorePct.toFixed(1)}% · ${dirLabel}` : `${scorePct.toFixed(1)}%`;
+    }
 
     if (triggered) {
       card.classList.add('motion-alert');
-      if (pill) pill.classList.remove('hidden');
+      updateVerticalTabAlerts(this.cameraId, { motion: true });
+      if (pill) {
+        pill.textContent = dirLabel ? `● MOTION ${dirLabel}` : '● MOTION';
+        pill.classList.remove('hidden');
+      }
       if (this.alertClearTimer) clearTimeout(this.alertClearTimer);
       this.alertClearTimer = setTimeout(() => {
         card.classList.remove('motion-alert');
-        if (pill) pill.classList.add('hidden');
+        updateVerticalTabAlerts(this.cameraId, { motion: false });
+        if (pill) {
+          pill.textContent = '● MOTION';
+          pill.classList.add('hidden');
+        }
       }, 2400);
     } else if (scorePct === 0) {
       card.classList.remove('motion-alert');
-      if (pill) pill.classList.add('hidden');
+      updateVerticalTabAlerts(this.cameraId, { motion: false });
+      if (pill) {
+        pill.textContent = '● MOTION';
+        pill.classList.add('hidden');
+      }
     }
   }
 
@@ -469,6 +789,7 @@ class MotionDetector {
     const media = this.getMediaEl();
     if (!media) return;
     if (media.tagName === 'VIDEO' && (media.readyState < 2 || media.videoWidth === 0)) return;
+    if (this.playbackMode && media.tagName === 'VIDEO' && (media.paused || media.ended)) return;
     if (media.tagName === 'IMG' && (!media.complete || media.naturalWidth === 0)) return;
 
     try {
@@ -482,10 +803,19 @@ class MotionDetector {
 
     if (!this.bgLuma) {
       this.bgLuma = new Float32Array(pixels);
+      this.prevLuma = new Float32Array(pixels);
+      this.currLuma = new Float32Array(pixels);
+      this.smoothPrev = new Float32Array(pixels);
+      this.smoothCurr = new Float32Array(pixels);
       for (let i = 0; i < pixels; i++) {
         const p = i * 4;
-        this.bgLuma[i] = imgData[p] * 0.299 + imgData[p + 1] * 0.587 + imgData[p + 2] * 0.114;
+        const l = imgData[p] * 0.299 + imgData[p + 1] * 0.587 + imgData[p + 2] * 0.114;
+        this.bgLuma[i] = l;
+        this.prevLuma[i] = l;
+        this.currLuma[i] = l;
       }
+      this.boxBlur3x3(this.prevLuma, this.smoothPrev);
+      this.smoothCurr.set(this.smoothPrev);
       return;
     }
 
@@ -499,6 +829,9 @@ class MotionDetector {
     const cellW = this.sampleW / cols;
     const cellH = this.sampleH / rows;
     const cellHits = new Uint16Array(cols * rows);
+    const cellSumX = new Float32Array(cols * rows);
+    const cellSumY = new Float32Array(cols * rows);
+    const cellSumW = new Float32Array(cols * rows);
     let totalChanged = 0;
 
     for (let y = 0; y < this.sampleH; y++) {
@@ -507,62 +840,417 @@ class MotionDetector {
         const idx = y * this.sampleW + x;
         const p = idx * 4;
         const luma = imgData[p] * 0.299 + imgData[p + 1] * 0.587 + imgData[p + 2] * 0.114;
+        this.currLuma[idx] = luma;
         const diff = Math.abs(luma - this.bgLuma[idx]);
+        const frameDiff = Math.abs(luma - this.prevLuma[idx]);
         // Adaptive background blend so slow daylight shifts don't false-trigger
-        this.bgLuma[idx] = this.bgLuma[idx] * 0.86 + luma * 0.14;
+        this.bgLuma[idx] = this.bgLuma[idx] * 0.88 + luma * 0.12;
         if (diff > pixelThresh) {
           totalChanged += 1;
           const cx = Math.floor(x / cellW);
-          cellHits[cy * cols + cx] += 1;
+          const ci = cy * cols + cx;
+          // Emphasize active frame-to-frame motion over fading background wake
+          const w = (diff - pixelThresh) * (1 + Math.min(2.5, frameDiff / 16));
+          cellHits[ci] += 1;
+          cellSumX[ci] += x * w;
+          cellSumY[ci] += y * w;
+          cellSumW[ci] += w;
         }
       }
     }
 
+    // Compute Lucas-Kanade dense grid Optical Flow (pixel-patch motion vectors)
+    if (this.config.showFlow) {
+      this.boxBlur3x3(this.currLuma, this.smoothCurr);
+      const sc = this.smoothCurr;
+      const sp = this.smoothPrev;
+      const W = this.sampleW;
+      const H = this.sampleH;
+      const fCols = this.flowCols;
+      const fRows = this.flowRows;
+      const stepX = W / fCols;
+      const stepY = H / fRows;
+      const flowItThresh = Math.max(1.2, 5.2 - sens * 0.038);
+      const lambda = 36; // Tikhonov regularization for clean edge & noise handling
+
+      for (let r = 0; r < fRows; r++) {
+        const gy = Math.max(4, Math.min(H - 5, Math.round((r + 0.5) * stepY)));
+        for (let c = 0; c < fCols; c++) {
+          const gx = Math.max(4, Math.min(W - 5, Math.round((c + 0.5) * stepX)));
+          const k = r * fCols + c;
+
+          let A = 0, B = 0, C = 0, D = 0, E = 0, sumAbsIt = 0;
+          for (let dy = -3; dy <= 3; dy++) {
+            const rowOff = (gy + dy) * W;
+            for (let dx = -3; dx <= 3; dx++) {
+              const i = rowOff + (gx + dx);
+              const ix = 0.5 * ((sc[i + 1] - sc[i - 1]) + (sp[i + 1] - sp[i - 1]));
+              const iy = 0.5 * ((sc[i + W] - sc[i - W]) + (sp[i + W] - sp[i - W]));
+              const it = sc[i] - sp[i];
+              A += ix * ix;
+              B += ix * iy;
+              C += iy * iy;
+              D += ix * it;
+              E += iy * it;
+              sumAbsIt += Math.abs(it);
+            }
+          }
+
+          const avgAbsIt = sumAbsIt / 49;
+          const trace = A + C;
+          if (avgAbsIt >= flowItThresh && trace > 65) {
+            const A2 = A + lambda;
+            const C2 = C + lambda;
+            const det = A2 * C2 - B * B;
+            if (det > 100) {
+              let vx = (-C2 * D + B * E) / det;
+              let vy = (B * D - A2 * E) / det;
+              const mag = Math.hypot(vx, vy);
+              if (mag > 6.5) {
+                vx = (vx / mag) * 6.5;
+                vy = (vy / mag) * 6.5;
+              }
+              this.flowVx[k] = this.flowVx[k] * 0.42 + vx * 0.58;
+              this.flowVy[k] = this.flowVy[k] * 0.42 + vy * 0.58;
+            } else {
+              this.flowVx[k] *= 0.65;
+              this.flowVy[k] *= 0.65;
+            }
+          } else {
+            this.flowVx[k] *= 0.62;
+            this.flowVy[k] *= 0.62;
+          }
+        }
+      }
+      // Swap smoothed frames for next tick
+      const tmpS = this.smoothPrev;
+      this.smoothPrev = this.smoothCurr;
+      this.smoothCurr = tmpS;
+    }
+
+    // Swap raw luma buffers for next tick (zero allocation)
+    const tmpL = this.prevLuma;
+    this.prevLuma = this.currLuma;
+    this.currLuma = tmpL;
+
+    const now = Date.now();
     const scorePct = (totalChanged / pixels) * 100;
     const triggered = scorePct >= areaTriggerPct;
+    const activeMotion = scorePct >= areaTriggerPct * 0.45;
+    const minCellPixels = Math.max(6, Math.floor((cellW * cellH) * 0.14));
 
-    // Draw motion highlight boxes on overlay canvas
+    const ovW = 640;
+    const ovH = 360;
+    const sx = ovW / cols;
+    const sy = ovH / rows;
+
+    let minX = cols, maxX = -1, minY = rows, maxY = -1;
+    let totalW = 0, weightedX = 0, weightedY = 0;
+
+    if (activeMotion) {
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const ci = r * cols + c;
+          if (cellHits[ci] >= minCellPixels) {
+            if (c < minX) minX = c;
+            if (c > maxX) maxX = c;
+            if (r < minY) minY = r;
+            if (r > maxY) maxY = r;
+            totalW += cellSumW[ci];
+            weightedX += cellSumX[ci];
+            weightedY += cellSumY[ci];
+          }
+        }
+      }
+    }
+
+    // Prune stale trail points (> 2.2s old) so dots & arrow fade out cleanly when motion stops
+    this.trail = this.trail.filter((pt) => now - pt.ts <= 2200);
+
+    // Track weighted centroid & smoothed movement direction
+    if (activeMotion && totalW > 0) {
+      const cx = (weightedX / totalW) * (ovW / this.sampleW);
+      const cy = (weightedY / totalW) * (ovH / this.sampleH);
+      const prev = this.trail.length > 0 ? this.trail[this.trail.length - 1] : null;
+      if (prev && now - prev.ts < 1200) {
+        const dx = cx - prev.x;
+        const dy = cy - prev.y;
+        const stepDist = Math.hypot(dx, dy);
+        if (stepDist > 135) {
+          // Unrelated motion on another side of the frame — start a fresh trail cleanly
+          this.trail = [];
+          this.velX = 0;
+          this.velY = 0;
+          this.lastDirLabel = '';
+        } else if (stepDist >= 2.5) {
+          this.velX = this.velX * 0.45 + dx * 0.55;
+          this.velY = this.velY * 0.45 + dy * 0.55;
+        }
+      } else {
+        this.velX = 0;
+        this.velY = 0;
+      }
+      this.trail.push({ x: cx, y: cy, ts: now, triggered });
+      if (this.trail.length > 12) this.trail.shift();
+    } else if (this.trail.length === 0) {
+      this.velX = 0;
+      this.velY = 0;
+      this.lastDirLabel = '';
+    } else {
+      this.velX *= 0.82;
+      this.velY *= 0.82;
+    }
+
+    // Compute combined direction vector (blending short-window displacement + instant smoothed velocity)
+    let dirX = 0;
+    let dirY = 0;
+    let dirMag = 0;
+    if (this.trail.length >= 2) {
+      const latest = this.trail[this.trail.length - 1];
+      const anchorIdx = Math.max(0, this.trail.length - 3);
+      const anchor = this.trail[anchorIdx];
+      const spanDx = latest.x - anchor.x;
+      const spanDy = latest.y - anchor.y;
+      dirX = spanDx * 0.65 + this.velX * 1.4;
+      dirY = spanDy * 0.65 + this.velY * 1.4;
+      dirMag = Math.hypot(dirX, dirY);
+      if (dirMag >= 6) {
+        this.lastDirLabel = formatMotionDirection(dirX, dirY);
+      }
+    }
+
+    // Draw motion highlight boxes + trail dots + direction arrow on overlay canvas
     if (this.overlayCanvas) {
       const octx = this.overlayCanvas.getContext('2d');
       if (octx) {
-        if (this.overlayCanvas.width !== 320 || this.overlayCanvas.height !== 180) {
-          this.overlayCanvas.width = 320;
-          this.overlayCanvas.height = 180;
+        if (this.overlayCanvas.width !== ovW || this.overlayCanvas.height !== ovH) {
+          this.overlayCanvas.width = ovW;
+          this.overlayCanvas.height = ovH;
         }
-        octx.clearRect(0, 0, 320, 180);
+        octx.clearRect(0, 0, ovW, ovH);
 
-        if (this.config.showBoxes && scorePct >= areaTriggerPct * 0.45) {
-          const sx = 320 / cols;
-          const sy = 180 / rows;
-          let minX = cols, maxX = -1, minY = rows, maxY = -1;
-          const minCellPixels = Math.max(6, Math.floor((cellW * cellH) * 0.14));
-
+        // 1. Red / Amber motion highlight blocks & bounding box
+        if (this.config.showBoxes && activeMotion && maxX >= minX && maxY >= minY) {
           octx.fillStyle = triggered ? 'rgba(239, 68, 68, 0.22)' : 'rgba(245, 158, 11, 0.14)';
           for (let r = 0; r < rows; r++) {
             for (let c = 0; c < cols; c++) {
               if (cellHits[r * cols + c] >= minCellPixels) {
                 octx.fillRect(c * sx, r * sy, sx, sy);
-                if (c < minX) minX = c;
-                if (c > maxX) maxX = c;
-                if (r < minY) minY = r;
-                if (r > maxY) maxY = r;
               }
             }
           }
+          octx.strokeStyle = triggered ? '#ef4444' : '#f59e0b';
+          octx.lineWidth = 3;
+          octx.strokeRect(minX * sx, minY * sy, (maxX - minX + 1) * sx, (maxY - minY + 1) * sy);
+        }
 
-          if (maxX >= minX && maxY >= minY) {
-            octx.strokeStyle = triggered ? '#ef4444' : '#f59e0b';
-            octx.lineWidth = 2;
-            octx.strokeRect(minX * sx, minY * sy, (maxX - minX + 1) * sx, (maxY - minY + 1) * sy);
+        // 1b. Optical Flow Pixel-Grid Dots + Local Direction Arrows
+        if (this.config.showFlow) {
+          const fCols = this.flowCols;
+          const fRows = this.flowRows;
+          const fStepX = ovW / fCols;
+          const fStepY = ovH / fRows;
+          const minFlowMag = Math.max(0.28, 0.72 - sens * 0.0045);
+
+          octx.save();
+          octx.lineCap = 'round';
+          octx.lineJoin = 'round';
+
+          for (let r = 0; r < fRows; r++) {
+            const py = (r + 0.5) * fStepY;
+            for (let c = 0; c < fCols; c++) {
+              const px = (c + 0.5) * fStepX;
+              const k = r * fCols + c;
+              const vx = this.flowVx[k];
+              const vy = this.flowVy[k];
+              const mag = Math.hypot(vx, vy);
+
+              if (mag < minFlowMag) {
+                // Subtle idle sensor dot on grid
+                octx.beginPath();
+                octx.arc(px, py, 1.5, 0, Math.PI * 2);
+                octx.fillStyle = 'rgba(148, 163, 184, 0.34)';
+                octx.fill();
+                continue;
+              }
+
+              // Active moving dot + local pixel direction vector arrow
+              const speedRatio = Math.min(1, (mag - minFlowMag) / 2.8);
+              const color =
+                speedRatio > 0.72
+                  ? '#fb923c' // fast: bright orange
+                  : speedRatio > 0.38
+                    ? '#facc15' // medium: bright yellow
+                    : '#22d3ee'; // gentle: electric cyan
+
+              const vecLen = Math.min(34, 9 + mag * 8.5);
+              const ex = Math.max(4, Math.min(ovW - 4, px + (vx / mag) * vecLen));
+              const ey = Math.max(4, Math.min(ovH - 4, py + (vy / mag) * vecLen));
+              const ang = Math.atan2(ey - py, ex - px);
+              const ah = 6.5;
+
+              // Dark outline for legibility on bright/night video
+              octx.beginPath();
+              octx.moveTo(px, py);
+              octx.lineTo(ex, ey);
+              octx.strokeStyle = 'rgba(0, 0, 0, 0.78)';
+              octx.lineWidth = 4;
+              octx.stroke();
+
+              // Colored arrow shaft
+              octx.beginPath();
+              octx.moveTo(px, py);
+              octx.lineTo(ex, ey);
+              octx.strokeStyle = color;
+              octx.lineWidth = 2;
+              octx.stroke();
+
+              // Arrowhead
+              octx.beginPath();
+              octx.moveTo(ex, ey);
+              octx.lineTo(ex - ah * Math.cos(ang - 0.55), ey - ah * Math.sin(ang - 0.55));
+              octx.lineTo(ex - ah * Math.cos(ang + 0.55), ey - ah * Math.sin(ang + 0.55));
+              octx.closePath();
+              octx.fillStyle = color;
+              octx.fill();
+
+              // Lit origin dot
+              octx.beginPath();
+              octx.arc(px, py, 2.5, 0, Math.PI * 2);
+              octx.fillStyle = '#000';
+              octx.fill();
+              octx.beginPath();
+              octx.arc(px, py, 1.8, 0, Math.PI * 2);
+              octx.fillStyle = '#fff';
+              octx.fill();
+            }
           }
+          octx.restore();
+        }
+
+        // 2. Motion Trail Dots + Movement Direction Arrow
+        if (this.config.showVector && this.trail.length > 0) {
+          octx.save();
+          octx.lineCap = 'round';
+          octx.lineJoin = 'round';
+
+          // Subtle path line connecting trail dots
+          if (this.trail.length >= 2) {
+            for (let i = 1; i < this.trail.length; i++) {
+              const p0 = this.trail[i - 1];
+              const p1 = this.trail[i];
+              const ageFade = Math.max(0.15, 1 - (now - p1.ts) / 2200);
+              const progress = i / (this.trail.length - 1);
+              octx.beginPath();
+              octx.moveTo(p0.x, p0.y);
+              octx.lineTo(p1.x, p1.y);
+              octx.strokeStyle = `rgba(34, 211, 238, ${(0.25 + progress * 0.55) * ageFade})`;
+              octx.lineWidth = 1.8 + progress * 1.6;
+              octx.stroke();
+            }
+          }
+
+          // Progressive trail dots (oldest = smaller cyan, newest = larger bright gold/white core)
+          for (let i = 0; i < this.trail.length; i++) {
+            const pt = this.trail[i];
+            const isNewest = i === this.trail.length - 1;
+            const ageFade = Math.max(0.18, 1 - (now - pt.ts) / 2200);
+            const progress = this.trail.length > 1 ? i / (this.trail.length - 1) : 1;
+            const radius = isNewest ? 6.5 : 2.8 + progress * 3.0;
+
+            octx.beginPath();
+            octx.arc(pt.x, pt.y, radius + 1.5, 0, Math.PI * 2);
+            octx.fillStyle = `rgba(0, 0, 0, ${0.65 * ageFade})`;
+            octx.fill();
+
+            octx.beginPath();
+            octx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+            octx.fillStyle = isNewest
+              ? `rgba(250, 204, 21, ${0.98 * ageFade})`
+              : `rgba(34, 211, 238, ${(0.4 + progress * 0.55) * ageFade})`;
+            octx.fill();
+
+            if (isNewest) {
+              octx.beginPath();
+              octx.arc(pt.x, pt.y, 2.5, 0, Math.PI * 2);
+              octx.fillStyle = `rgba(255, 255, 255, ${ageFade})`;
+              octx.fill();
+            }
+          }
+
+          // Direction arrow from the newest centroid dot
+          if (dirMag >= 6) {
+            const head = this.trail[this.trail.length - 1];
+            const ageFade = Math.max(0.25, 1 - (now - head.ts) / 2200);
+            const ux = dirX / dirMag;
+            const uy = dirY / dirMag;
+            const arrowLen = Math.max(34, Math.min(84, dirMag * 1.15));
+            const endX = Math.max(16, Math.min(ovW - 16, head.x + ux * arrowLen));
+            const endY = Math.max(16, Math.min(ovH - 16, head.y + uy * arrowLen));
+            const headLen = 14;
+            const angle = Math.atan2(endY - head.y, endX - head.x);
+
+            // Dark outline for contrast on bright/night video
+            octx.beginPath();
+            octx.moveTo(head.x, head.y);
+            octx.lineTo(endX, endY);
+            octx.strokeStyle = `rgba(0, 0, 0, ${0.78 * ageFade})`;
+            octx.lineWidth = 7;
+            octx.stroke();
+
+            // Bright gold arrow shaft
+            octx.beginPath();
+            octx.moveTo(head.x, head.y);
+            octx.lineTo(endX, endY);
+            octx.strokeStyle = `rgba(250, 204, 21, ${0.98 * ageFade})`;
+            octx.lineWidth = 3.8;
+            octx.stroke();
+
+            // Filled triangular arrowhead
+            octx.beginPath();
+            octx.moveTo(endX, endY);
+            octx.lineTo(endX - headLen * Math.cos(angle - Math.PI / 6), endY - headLen * Math.sin(angle - Math.PI / 6));
+            octx.lineTo(endX - headLen * Math.cos(angle + Math.PI / 6), endY - headLen * Math.sin(angle + Math.PI / 6));
+            octx.closePath();
+            octx.strokeStyle = `rgba(0, 0, 0, ${0.8 * ageFade})`;
+            octx.lineWidth = 2.5;
+            octx.stroke();
+            octx.fillStyle = `rgba(250, 204, 21, ${0.98 * ageFade})`;
+            octx.fill();
+
+            // Compact direction label pill near arrow tip
+            if (this.lastDirLabel) {
+              octx.font = 'bold 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+              const txtW = octx.measureText(this.lastDirLabel).width;
+              const padX = 7;
+              const pillW = txtW + padX * 2;
+              const pillH = 20;
+              const px = Math.max(8, Math.min(ovW - pillW - 8, endX + ux * (pillW / 2 + 8) - pillW / 2));
+              const py = Math.max(8, Math.min(ovH - pillH - 8, endY + uy * (pillH / 2 + 8) - pillH / 2));
+
+              octx.fillStyle = `rgba(11, 15, 23, ${0.82 * ageFade})`;
+              octx.strokeStyle = `rgba(250, 204, 21, ${0.85 * ageFade})`;
+              octx.lineWidth = 1.2;
+              octx.beginPath();
+              if (octx.roundRect) octx.roundRect(px, py, pillW, pillH, 999);
+              else octx.rect(px, py, pillW, pillH);
+              octx.fill();
+              octx.stroke();
+
+              octx.fillStyle = `rgba(254, 240, 138, ${ageFade})`;
+              octx.textBaseline = 'middle';
+              octx.fillText(this.lastDirLabel, px + padX, py + pillH / 2 + 0.5);
+            }
+          }
+
+          octx.restore();
         }
       }
     }
 
-    this.setAlertState(triggered, scorePct);
+    this.setAlertState(triggered, scorePct, activeMotion ? this.lastDirLabel : '');
 
-    if (triggered) {
-      const now = Date.now();
+    if (triggered && !this.playbackMode) {
       if (now - this.lastEventAt > 4500) {
         this.lastEventAt = now;
         if (this.config.beep) playMotionBeep();
@@ -580,6 +1268,1850 @@ class MotionDetector {
   destroy() {
     this.stop();
     if (this.alertClearTimer) clearTimeout(this.alertClearTimer);
+  }
+}
+
+/**
+ * 3-Scale Riesz Pyramid Phase-Based Video Magnification Engine (Wadhwa et al., MIT CSAIL 2014).
+ * Decomposes luminance Y into a lossless 3-level Laplacian pyramid, computes 3-tap Riesz
+ * quaternionic analytic signals (I, R1, R2), isolates temporal phase shifts Δφ via IIR bandpass,
+ * applies amplitude-weighted spatial denoising, shifts ONLY phase by α·Δφ (preserving amplitude A
+ * and original Cb/Cr chroma), and reconstructs magnified luminance with zero color clipping.
+ */
+class RieszPhaseEngine {
+  constructor(w, h) {
+    this.w0 = w;
+    this.h0 = h;
+    this.w1 = w >> 1;
+    this.h1 = h >> 1;
+    this.w2 = w >> 2;
+    this.h2 = h >> 2;
+
+    const n0 = this.w0 * this.h0;
+    const n1 = this.w1 * this.h1;
+    const n2 = this.w2 * this.h2;
+
+    this.yIn = new Float32Array(n0);
+    this.cb = new Float32Array(n0);
+    this.cr = new Float32Array(n0);
+
+    this.g1 = new Float32Array(n1);
+    this.g2 = new Float32Array(n2);
+    this.base = new Float32Array(n2);
+    this.tmp0 = new Float32Array(n0);
+    this.tmp1 = new Float32Array(n1);
+    this.tmp2 = new Float32Array(n2);
+    this.up0 = new Float32Array(n0);
+    this.up1 = new Float32Array(n1);
+
+    const makeLevel = (lw, lh, scaleFactor) => {
+      const n = lw * lh;
+      return {
+        w: lw,
+        h: lh,
+        scaleFactor,
+        band: new Float32Array(n),
+        r1: new Float32Array(n),
+        r2: new Float32Array(n),
+        prevI: new Float32Array(n),
+        prevR1: new Float32Array(n),
+        prevR2: new Float32Array(n),
+        phaseX: new Float32Array(n),
+        phaseY: new Float32Array(n),
+        low1X: new Float32Array(n),
+        low2X: new Float32Array(n),
+        low1Y: new Float32Array(n),
+        low2Y: new Float32Array(n),
+        wAmp: new Float32Array(n),
+        wBpX: new Float32Array(n),
+        wBpY: new Float32Array(n),
+        blurTmp: new Float32Array(n),
+        outL: new Float32Array(n),
+      };
+    };
+
+    this.levels = [
+      makeLevel(this.w0, this.h0, 1),
+      makeLevel(this.w1, this.h1, 2),
+      makeLevel(this.w2, this.h2, 4),
+    ];
+    this.initialized = false;
+  }
+
+  reset() {
+    this.initialized = false;
+    for (const lvl of this.levels) {
+      lvl.phaseX.fill(0);
+      lvl.phaseY.fill(0);
+      lvl.low1X.fill(0);
+      lvl.low2X.fill(0);
+      lvl.low1Y.fill(0);
+      lvl.low2Y.fill(0);
+    }
+  }
+
+  // Fast 5-tap Burt-Adelson Gaussian blur [1, 4, 6, 4, 1] / 16
+  blur5(src, tmp, dst, w, h) {
+    for (let y = 0; y < h; y++) {
+      const r = y * w;
+      for (let x = 0; x < w; x++) {
+        const xm2 = x < 2 ? 0 : x - 2;
+        const xm1 = x < 1 ? 0 : x - 1;
+        const xp1 = x + 1 >= w ? w - 1 : x + 1;
+        const xp2 = x + 2 >= w ? w - 1 : x + 2;
+        tmp[r + x] = (src[r + xm2] + 4 * src[r + xm1] + 6 * src[r + x] + 4 * src[r + xp1] + src[r + xp2]) * 0.0625;
+      }
+    }
+    for (let y = 0; y < h; y++) {
+      const ym2 = (y < 2 ? 0 : y - 2) * w;
+      const ym1 = (y < 1 ? 0 : y - 1) * w;
+      const y0 = y * w;
+      const yp1 = (y + 1 >= h ? h - 1 : y + 1) * w;
+      const yp2 = (y + 2 >= h ? h - 1 : y + 2) * w;
+      for (let x = 0; x < w; x++) {
+        dst[y0 + x] = (tmp[ym2 + x] + 4 * tmp[ym1 + x] + 6 * tmp[y0 + x] + 4 * tmp[yp1 + x] + tmp[yp2 + x]) * 0.0625;
+      }
+    }
+  }
+
+  downsample2x(blurred, w, h, dst) {
+    const w2 = w >> 1;
+    const h2 = h >> 1;
+    for (let y = 0; y < h2; y++) {
+      const sy = y << 1;
+      const sRow = sy * w;
+      const dRow = y * w2;
+      for (let x = 0; x < w2; x++) {
+        dst[dRow + x] = blurred[sRow + (x << 1)];
+      }
+    }
+  }
+
+  upsample2x(src, w2, h2, dst, w, h) {
+    for (let y = 0; y < h; y++) {
+      const sy = y * 0.5 - 0.25;
+      const y0 = sy < 0 ? 0 : sy >= h2 - 1 ? h2 - 2 : sy | 0;
+      const y1 = y0 + 1;
+      const fy = sy < 0 ? 0 : sy > h2 - 1 ? 1 : sy - y0;
+      const fy0 = 1 - fy;
+      const r0 = y0 * w2;
+      const r1 = y1 * w2;
+      const dRow = y * w;
+      for (let x = 0; x < w; x++) {
+        const sx = x * 0.5 - 0.25;
+        const x0 = sx < 0 ? 0 : sx >= w2 - 1 ? w2 - 2 : sx | 0;
+        const x1 = x0 + 1;
+        const fx = sx < 0 ? 0 : sx > w2 - 1 ? 1 : sx - x0;
+        const fx0 = 1 - fx;
+        dst[dRow + x] =
+          (src[r0 + x0] * fx0 + src[r0 + x1] * fx) * fy0 +
+          (src[r1 + x0] * fx0 + src[r1 + x1] * fx) * fy;
+      }
+    }
+  }
+
+  blurBox3(arr, tmp, w, h) {
+    for (let y = 0; y < h; y++) {
+      const r = y * w;
+      for (let x = 0; x < w; x++) {
+        const xl = x > 0 ? x - 1 : 0;
+        const xr = x < w - 1 ? x + 1 : w - 1;
+        tmp[r + x] = (arr[r + xl] + arr[r + x] + arr[r + xr]) * 0.3333333;
+      }
+    }
+    for (let y = 0; y < h; y++) {
+      const yu = (y > 0 ? y - 1 : 0) * w;
+      const y0 = y * w;
+      const yd = (y < h - 1 ? y + 1 : h - 1) * w;
+      for (let x = 0; x < w; x++) {
+        arr[y0 + x] = (tmp[yu + x] + tmp[y0 + x] + tmp[yd + x]) * 0.3333333;
+      }
+    }
+  }
+
+  processLevel(lvl, { alpha, fLow, fHigh, gate, smooth, isFirst }) {
+    const w = lvl.w;
+    const h = lvl.h;
+    const n = w * h;
+    const I = lvl.band;
+    const r1 = lvl.r1;
+    const r2 = lvl.r2;
+
+    // 1. Approximate 3-tap Riesz transform (exact unit gain at Laplacian midband ω = π/2)
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      const yUp = (y > 0 ? y - 1 : 0) * w;
+      const yDn = (y < h - 1 ? y + 1 : h - 1) * w;
+      for (let x = 0; x < w; x++) {
+        const xl = x > 0 ? x - 1 : 0;
+        const xr = x < w - 1 ? x + 1 : w - 1;
+        r1[row + x] = 0.5 * (I[row + xr] - I[row + xl]);
+        r2[row + x] = 0.5 * (I[yDn + x] - I[yUp + x]);
+      }
+    }
+
+    if (isFirst) {
+      lvl.prevI.set(I);
+      lvl.prevR1.set(r1);
+      lvl.prevR2.set(r2);
+      lvl.phaseX.fill(0);
+      lvl.phaseY.fill(0);
+      lvl.low1X.fill(0);
+      lvl.low2X.fill(0);
+      lvl.low1Y.fill(0);
+      lvl.low2Y.fill(0);
+      lvl.outL.set(I);
+      return 0;
+    }
+
+    const prevI = lvl.prevI;
+    const prevR1 = lvl.prevR1;
+    const prevR2 = lvl.prevR2;
+    const phaseX = lvl.phaseX;
+    const phaseY = lvl.phaseY;
+    const low1X = lvl.low1X;
+    const low2X = lvl.low2X;
+    const low1Y = lvl.low1Y;
+    const low2Y = lvl.low2Y;
+    const wAmp = lvl.wAmp;
+    const wBpX = lvl.wBpX;
+    const wBpY = lvl.wBpY;
+    const outL = lvl.outL;
+
+    // Scale-aware amplitude noise gate (suppresses camera grain in flat regions)
+    const ampGate = gate * (lvl.scaleFactor === 1 ? 0.65 : lvl.scaleFactor === 2 ? 0.45 : 0.30);
+
+    // 2. Quaternionic phase difference + leaky unwrap + two-pole IIR temporal bandpass
+    for (let i = 0; i < n; i++) {
+      const curI = I[i];
+      const curR1 = r1[i];
+      const curR2 = r2[i];
+      const pI = prevI[i];
+      const pR1 = prevR1[i];
+      const pR2 = prevR2[i];
+
+      const q0 = curI * pI + curR1 * pR1 + curR2 * pR2;
+      const qx = curR1 * pI - curI * pR1;
+      const qy = curR2 * pI - curI * pR2;
+      const qim = Math.sqrt(qx * qx + qy * qy);
+
+      let dx = 0;
+      let dy = 0;
+      if (qim > 1e-5) {
+        const dPhi = Math.atan2(qim, q0);
+        if (dPhi < 1.5) {
+          const inv = dPhi / qim;
+          dx = qx * inv;
+          dy = qy * inv;
+        }
+      }
+
+      const px = (phaseX[i] = phaseX[i] * 0.992 + dx);
+      const py = (phaseY[i] = phaseY[i] * 0.992 + dy);
+
+      low1X[i] += fHigh * (px - low1X[i]);
+      low2X[i] += fLow * (px - low2X[i]);
+      low1Y[i] += fHigh * (py - low1Y[i]);
+      low2Y[i] += fLow * (py - low2Y[i]);
+
+      const bpX = low1X[i] - low2X[i];
+      const bpY = low1Y[i] - low2Y[i];
+
+      const a = Math.sqrt(curI * curI + curR1 * curR1 + curR2 * curR2);
+      const wgt = a > ampGate ? a - ampGate : 0;
+      wAmp[i] = wgt;
+      wBpX[i] = wgt * bpX;
+      wBpY[i] = wgt * bpY;
+
+      prevI[i] = curI;
+      prevR1[i] = curR1;
+      prevR2[i] = curR2;
+    }
+
+    // 3. Amplitude-weighted spatial smoothing on phase delta (Wadhwa 2014 Eq. 11)
+    const passes = smooth >= 2 ? 2 : smooth === 1 ? 1 : 0;
+    for (let p = 0; p < passes; p++) {
+      this.blurBox3(wAmp, lvl.blurTmp, w, h);
+      this.blurBox3(wBpX, lvl.blurTmp, w, h);
+      this.blurBox3(wBpY, lvl.blurTmp, w, h);
+    }
+
+    // 4. Pure phase-shift reconstruction: Ĩ = I·cos(ψ) - ((R1·ψx + R2·ψy)/ψ)·sin(ψ)
+    const maxPsi = 2.6; // soft cap below π so wavelets never alias backwards
+    let peakPx = 0;
+    const minDispAmp = Math.max(4.5, ampGate * 2.2);
+
+    for (let i = 0; i < n; i++) {
+      const wa = wAmp[i];
+      if (wa < 1e-4) {
+        outL[i] = I[i];
+        continue;
+      }
+      const smX = wBpX[i] / wa;
+      const smY = wBpY[i] / wa;
+      const rawMag = Math.sqrt(smX * smX + smY * smY);
+
+      if (wa > minDispAmp && rawMag > 0.008 && rawMag < 1.1) {
+        // Δx_pixel = Δφ / ω  (midband spatial frequency ω ≈ π/2 rad/sample)
+        const estPx = (rawMag / 1.5708) * lvl.scaleFactor;
+        if (estPx > peakPx) peakPx = estPx;
+      }
+
+      const psiX = smX * alpha;
+      const psiY = smY * alpha;
+      const psi = Math.sqrt(psiX * psiX + psiY * psiY);
+
+      if (psi > 1e-5) {
+        const effPsi = maxPsi * Math.tanh(psi / maxPsi);
+        const cosP = Math.cos(effPsi);
+        const sinP = Math.sin(effPsi);
+        const proj = (r1[i] * psiX + r2[i] * psiY) / psi;
+        outL[i] = I[i] * cosP - proj * sinP;
+      } else {
+        outL[i] = I[i];
+      }
+    }
+
+    return peakPx;
+  }
+
+  step(srcRgba, outRgba, { alpha, fLow, fHigh, gate, smooth }) {
+    const n0 = this.w0 * this.h0;
+    const yIn = this.yIn;
+    const cb = this.cb;
+    const cr = this.cr;
+
+    // RGB -> YCbCr (magnify Y phase only; preserve exact original Cb/Cr so color spots are impossible)
+    for (let i = 0, j = 0; i < n0; i++, j += 4) {
+      const r = srcRgba[j];
+      const g = srcRgba[j + 1];
+      const b = srcRgba[j + 2];
+      yIn[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+      cb[i] = -0.168736 * r - 0.331264 * g + 0.5 * b;
+      cr[i] = 0.5 * r - 0.418688 * g - 0.081312 * b;
+    }
+
+    // Build 3-scale lossless Laplacian pyramid
+    this.blur5(yIn, this.tmp0, this.up0, this.w0, this.h0);
+    this.downsample2x(this.up0, this.w0, this.h0, this.g1);
+    this.upsample2x(this.g1, this.w1, this.h1, this.up0, this.w0, this.h0);
+    const l0 = this.levels[0].band;
+    for (let i = 0; i < n0; i++) l0[i] = yIn[i] - this.up0[i];
+
+    this.blur5(this.g1, this.tmp1, this.up1, this.w1, this.h1);
+    this.downsample2x(this.up1, this.w1, this.h1, this.g2);
+    this.upsample2x(this.g2, this.w2, this.h2, this.up1, this.w1, this.h1);
+    const n1 = this.w1 * this.h1;
+    const l1 = this.levels[1].band;
+    for (let i = 0; i < n1; i++) l1[i] = this.g1[i] - this.up1[i];
+
+    this.blur5(this.g2, this.tmp2, this.base, this.w2, this.h2);
+    const n2 = this.w2 * this.h2;
+    const l2 = this.levels[2].band;
+    for (let i = 0; i < n2; i++) l2[i] = this.g2[i] - this.base[i];
+
+    const isFirst = !this.initialized;
+    const p0 = this.processLevel(this.levels[0], { alpha: alpha * 0.85, fLow, fHigh, gate, smooth, isFirst });
+    const p1 = this.processLevel(this.levels[1], { alpha, fLow, fHigh, gate, smooth, isFirst });
+    const p2 = this.processLevel(this.levels[2], { alpha: alpha * 0.9, fLow, fHigh, gate, smooth, isFirst });
+    this.initialized = true;
+
+    // Collapse magnified Laplacian pyramid back to Y
+    const o2 = this.levels[2].outL;
+    for (let i = 0; i < n2; i++) this.g2[i] = this.base[i] + o2[i];
+
+    this.upsample2x(this.g2, this.w2, this.h2, this.up1, this.w1, this.h1);
+    const o1 = this.levels[1].outL;
+    for (let i = 0; i < n1; i++) this.g1[i] = this.up1[i] + o1[i];
+
+    this.upsample2x(this.g1, this.w1, this.h1, this.up0, this.w0, this.h0);
+    const o0 = this.levels[0].outL;
+
+    // Recombine magnified Y with untouched original Cb/Cr -> RGB
+    for (let i = 0, j = 0; i < n0; i++, j += 4) {
+      let y = this.up0[i] + o0[i];
+      if (y < 0) y = 0; else if (y > 255) y = 255;
+      const cbi = cb[i];
+      const cri = cr[i];
+      let r = y + 1.402 * cri;
+      let g = y - 0.344136 * cbi - 0.714136 * cri;
+      let b = y + 1.772 * cbi;
+      outRgba[j] = r < 0 ? 0 : r > 255 ? 255 : r;
+      outRgba[j + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+      outRgba[j + 2] = b < 0 ? 0 : b > 255 ? 255 : b;
+      outRgba[j + 3] = 255;
+    }
+
+    return Math.max(p0, p1, p2);
+  }
+}
+
+/**
+ * WebGL2 Full-HD GPU Motion Amplification Engine:
+ *  - 'phase': 3-scale MIT Riesz Pyramid Phase-Based Magnification at native HD resolution (RGBA16F MRT)
+ *  - 'warp': Full-HD GPU bilinear warp driven by smooth 112x63 Lucas-Kanade displacement field
+ *  - 'vibration': Full-HD transparent heatmap overlay so native HD video shines underneath
+ */
+class WebGLMotionEngine {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.gl = null;
+    this.supported = false;
+    this.phaseSupported = false;
+    this.w0 = 0;
+    this.h0 = 0;
+    this.gw = 0;
+    this.gh = 0;
+    this.initialized = false;
+    this.frameCount = 0;
+    this.lastPeakPx = 0;
+    this.programs = {};
+    this.quadBuf = null;
+    this.videoTex = null;
+    this.dispTex = null;
+    this.dispFloatBuf = null;
+    this.peakBuf = new Uint8Array(64 * 36 * 4);
+    this.res = null;
+
+    this.initContext();
+  }
+
+  initContext() {
+    const gl = this.canvas.getContext('webgl2', {
+      alpha: true,
+      premultipliedAlpha: true,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      preserveDrawingBuffer: false,
+      powerPreference: 'high-performance',
+    });
+    if (!gl) return;
+    this.gl = gl;
+
+    const hasFloatFbo =
+      Boolean(gl.getExtension('EXT_color_buffer_float')) ||
+      Boolean(gl.getExtension('EXT_color_buffer_half_float'));
+
+    const VS = `#version 300 es
+      in vec2 aPos;
+      out vec2 vUv;
+      void main() {
+        vUv = aPos * 0.5 + 0.5;
+        gl_Position = vec4(aPos, 0.0, 1.0);
+      }`;
+
+    const compile = (fsSrc) => {
+      const vs = gl.createShader(gl.VERTEX_SHADER);
+      gl.shaderSource(vs, VS);
+      gl.compileShader(vs);
+      if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) return null;
+
+      const fs = gl.createShader(gl.FRAGMENT_SHADER);
+      gl.shaderSource(fs, fsSrc);
+      gl.compileShader(fs);
+      if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) {
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+        return null;
+      }
+
+      const p = gl.createProgram();
+      gl.attachShader(p, vs);
+      gl.attachShader(p, fs);
+      gl.bindAttribLocation(p, 0, 'aPos');
+      gl.linkProgram(p);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+        gl.deleteProgram(p);
+        return null;
+      }
+      return p;
+    };
+
+    const pWarp = compile(`#version 300 es
+      precision highp float;
+      in vec2 vUv;
+      uniform sampler2D uVideo;
+      uniform sampler2D uDisp;
+      out vec4 oCol;
+      void main() {
+        vec2 d = texture(uDisp, vUv).xy;
+        if (abs(d.x) < 0.00018 && abs(d.y) < 0.0003) {
+          oCol = vec4(texture(uVideo, vUv).rgb, 1.0);
+          return;
+        }
+        vec2 srcUv = clamp(vUv + vec2(-d.x, d.y), 0.0, 1.0);
+        oCol = vec4(texture(uVideo, srcUv).rgb, 1.0);
+      }`);
+
+    const pVibration = compile(`#version 300 es
+      precision highp float;
+      in vec2 vUv;
+      uniform sampler2D uDisp;
+      uniform float uDimBg;
+      out vec4 oCol;
+      void main() {
+        vec2 d = texture(uDisp, vUv).xy;
+        float mag = length(d);
+        float e = clamp(mag / 9.0, 0.0, 1.0);
+        if (uDimBg > 0.5) {
+          vec3 hi = vec3(
+            e < 0.45 ? (e * 120.0) / 255.0 : (54.0 + ((e - 0.45) / 0.55) * 201.0) / 255.0,
+            e < 0.50 ? (e * 2.0 * 235.0) / 255.0 : (235.0 - ((e - 0.50) / 0.50) * 145.0) / 255.0,
+            e < 0.45 ? (e / 0.45) : (1.0 - (e - 0.45) / 0.55)
+          );
+          float a = clamp(0.68 + e * 0.28, 0.0, 0.96);
+          vec3 col = mix(vec3(0.02, 0.04, 0.09), clamp(hi, 0.0, 1.0), clamp(e * 1.35, 0.0, 1.0));
+          oCol = vec4(col * a, a);
+        } else {
+          if (e < 0.03) {
+            oCol = vec4(0.0);
+            return;
+          }
+          vec3 heat = vec3(
+            e < 0.45 ? (34.0 + (e / 0.45) * 216.0) / 255.0 : 250.0 / 255.0,
+            e < 0.50 ? (211.0 + (e / 0.50) * 25.0) / 255.0 : (236.0 - ((e - 0.50) / 0.50) * 140.0) / 255.0,
+            e < 0.45 ? (238.0 - (e / 0.45) * 180.0) / 255.0 : (58.0 * (1.0 - (e - 0.45) / 0.55)) / 255.0
+          );
+          float blend = min(0.82, e * 1.05);
+          oCol = vec4(heat * blend, blend);
+        }
+      }`);
+
+    if (!pWarp || !pVibration) return;
+    this.programs.warp = pWarp;
+    this.programs.vibration = pVibration;
+
+    this.quadBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+
+    this.videoTex = this.createTex(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, 1, 1, gl.LINEAR);
+    this.supported = true;
+
+    if (!hasFloatFbo) return;
+
+    const pRgbToY = compile(`#version 300 es
+      precision highp float;
+      in vec2 vUv;
+      uniform sampler2D uVideo;
+      out vec4 oCol;
+      void main() {
+        vec3 rgb = texture(uVideo, vUv).rgb * 255.0;
+        float y = dot(rgb, vec3(0.299, 0.587, 0.114));
+        oCol = vec4(y, 0.0, 0.0, 1.0);
+      }`);
+
+    const pBlur5 = compile(`#version 300 es
+      precision highp float;
+      in vec2 vUv;
+      uniform sampler2D uTex;
+      uniform vec2 uDir;
+      out vec4 oCol;
+      void main() {
+        float s =
+          texture(uTex, vUv - uDir * 2.0).r * 0.0625 +
+          texture(uTex, vUv - uDir).r       * 0.25 +
+          texture(uTex, vUv).r              * 0.375 +
+          texture(uTex, vUv + uDir).r       * 0.25 +
+          texture(uTex, vUv + uDir * 2.0).r * 0.0625;
+        oCol = vec4(s, 0.0, 0.0, 1.0);
+      }`);
+
+    const pCopy = compile(`#version 300 es
+      precision highp float;
+      in vec2 vUv;
+      uniform sampler2D uTex;
+      out vec4 oCol;
+      void main() {
+        oCol = texture(uTex, vUv);
+      }`);
+
+    const pLapSub = compile(`#version 300 es
+      precision highp float;
+      in vec2 vUv;
+      uniform sampler2D uFine;
+      uniform sampler2D uCoarse;
+      out vec4 oCol;
+      void main() {
+        float d = texture(uFine, vUv).r - texture(uCoarse, vUv).r;
+        oCol = vec4(d, 0.0, 0.0, 1.0);
+      }`);
+
+    const pRieszStep = compile(`#version 300 es
+      precision highp float;
+      in vec2 vUv;
+      uniform sampler2D uBand;
+      uniform sampler2D uPrevRiesz;
+      uniform sampler2D uPrevPhase;
+      uniform sampler2D uPrevTemp;
+      uniform vec2 uTexel;
+      uniform float uFLow;
+      uniform float uFHigh;
+      uniform float uAmpGate;
+      uniform float uIsFirst;
+      layout(location = 0) out vec4 oRiesz;
+      layout(location = 1) out vec4 oPhase;
+      layout(location = 2) out vec4 oTemp;
+      layout(location = 3) out vec4 oWeighted;
+      void main() {
+        float curI = texture(uBand, vUv).r;
+        float curR1 = 0.5 * (texture(uBand, vUv + vec2(uTexel.x, 0.0)).r - texture(uBand, vUv - vec2(uTexel.x, 0.0)).r);
+        float curR2 = 0.5 * (texture(uBand, vUv + vec2(0.0, uTexel.y)).r - texture(uBand, vUv - vec2(0.0, uTexel.y)).r);
+        float a = sqrt(curI * curI + curR1 * curR1 + curR2 * curR2);
+        oRiesz = vec4(curI, curR1, curR2, a);
+
+        if (uIsFirst > 0.5) {
+          oPhase = vec4(0.0);
+          oTemp = vec4(0.0);
+          oWeighted = vec4(0.0);
+          return;
+        }
+
+        vec4 pr = texture(uPrevRiesz, vUv);
+        float pI = pr.x, pR1 = pr.y, pR2 = pr.z;
+
+        float q0 = curI * pI + curR1 * pR1 + curR2 * pR2;
+        float qx = curR1 * pI - curI * pR1;
+        float qy = curR2 * pI - curI * pR2;
+        float qim = sqrt(qx * qx + qy * qy);
+
+        vec2 dp = vec2(0.0);
+        if (qim > 1e-5) {
+          float dPhi = atan(qim, q0);
+          if (dPhi < 1.5) {
+            dp = vec2(qx, qy) * (dPhi / qim);
+          }
+        }
+
+        vec2 ph = texture(uPrevPhase, vUv).xy * 0.992 + dp;
+        oPhase = vec4(ph, 0.0, 1.0);
+
+        vec4 pt = texture(uPrevTemp, vUv);
+        vec2 lo1 = pt.xy + uFHigh * (ph - pt.xy);
+        vec2 lo2 = pt.zw + uFLow * (ph - pt.zw);
+        oTemp = vec4(lo1, lo2);
+
+        vec2 bp = lo1 - lo2;
+        float wgt = a > uAmpGate ? (a - uAmpGate) : 0.0;
+        oWeighted = vec4(wgt, wgt * bp.x, wgt * bp.y, 1.0);
+      }`);
+
+    const pBox3 = compile(`#version 300 es
+      precision highp float;
+      in vec2 vUv;
+      uniform sampler2D uTex;
+      uniform vec2 uTexel;
+      out vec4 oCol;
+      void main() {
+        vec3 acc = vec3(0.0);
+        for (int dy = -1; dy <= 1; dy++) {
+          for (int dx = -1; dx <= 1; dx++) {
+            acc += texture(uTex, vUv + vec2(float(dx), float(dy)) * uTexel).xyz;
+          }
+        }
+        oCol = vec4(acc * (1.0 / 9.0), 1.0);
+      }`);
+
+    const pReconstruct = compile(`#version 300 es
+      precision highp float;
+      in vec2 vUv;
+      uniform sampler2D uWeighted;
+      uniform float uScaleFactor;
+      uniform float uMinDispAmp;
+      uniform float uPhaseFloor;
+      out vec4 oCol;
+      void main() {
+        vec3 w = texture(uWeighted, vUv).xyz;
+        float wa = w.x;
+        if (wa < 1e-4) {
+          oCol = vec4(0.0);
+          return;
+        }
+        vec2 sm = w.yz / wa;
+        float rawMag = length(sm);
+        if (rawMag <= uPhaseFloor || rawMag > 1.35) {
+          oCol = vec4(0.0);
+          return;
+        }
+        // Soft phase-noise deadzone: suppresses H.264/MJPEG jitter so static HD video stays 100% razor-sharp
+        float effMag = rawMag - uPhaseFloor;
+        vec2 cleanSm = sm * (effMag / rawMag);
+
+        // Convert Riesz spatial phase shift Δφ into true sub-pixel displacement in native HD pixels: Δx = (Δφ / ω) * scale
+        // Effective midband spatial frequency of 5-tap Laplacian + 3-tap Riesz is ω ≈ 0.85 rad/sample
+        vec2 dispPx = (cleanSm / 0.85) * uScaleFactor;
+        float dispMag = length(dispPx);
+        // Cap single-level raw displacement so large macro-motion never explodes
+        float maxRaw = 3.5 * uScaleFactor;
+        if (dispMag > 1e-5) {
+          float capped = maxRaw * tanh(dispMag / maxRaw);
+          dispPx *= (capped / dispMag);
+        }
+        float conf = wa > uMinDispAmp ? wa : wa * 0.35;
+        oCol = vec4(dispPx * conf, conf, length(dispPx));
+      }`);
+
+    const pMergeDisp = compile(`#version 300 es
+      precision highp float;
+      in vec2 vUv;
+      uniform sampler2D uD1;
+      uniform sampler2D uD2;
+      uniform sampler2D uD3;
+      uniform sampler2D uD4;
+      uniform float uAlpha;
+      uniform float uMaxShiftPx;
+      out vec4 oCol;
+      void main() {
+        vec4 d1 = texture(uD1, vUv);
+        vec4 d2 = texture(uD2, vUv);
+        vec4 d3 = texture(uD3, vUv);
+        vec4 d4 = texture(uD4, vUv);
+
+        // Amplitude-weighted multi-scale Riesz displacement fusion across 1/2x, 1/4x, 1/8x, 1/16x scales
+        float w1 = d1.z * 1.1;
+        float w2 = d2.z * 1.4;
+        float w3 = d3.z * 1.5;
+        float w4 = d4.z * 1.3;
+        float wSum = w1 + w2 + w3 + w4;
+        if (wSum < 1e-4) {
+          oCol = vec4(0.0);
+          return;
+        }
+        vec2 rawPx = (d1.xy * 1.1 + d2.xy * 1.4 + d3.xy * 1.5 + d4.xy * 1.3) / wSum;
+        float rawMag = length(rawPx);
+        vec2 ampPx = rawPx * uAlpha;
+        float ampMag = length(ampPx);
+        if (ampMag > 1e-5) {
+          float sat = uMaxShiftPx * tanh(ampMag / uMaxShiftPx);
+          ampPx *= (sat / ampMag);
+        }
+        float activeW = clamp(ampMag / 1.5, 0.0, 1.0);
+        oCol = vec4(ampPx * activeW, rawMag * activeW, activeW);
+      }`);
+
+    const pBlurDisp = compile(`#version 300 es
+      precision highp float;
+      in vec2 vUv;
+      uniform sampler2D uTex;
+      uniform vec2 uDir;
+      out vec4 oCol;
+      void main() {
+        oCol =
+          texture(uTex, vUv - uDir * 3.0) * 0.06 +
+          texture(uTex, vUv - uDir * 2.0) * 0.12 +
+          texture(uTex, vUv - uDir)       * 0.20 +
+          texture(uTex, vUv)              * 0.24 +
+          texture(uTex, vUv + uDir)       * 0.20 +
+          texture(uTex, vUv + uDir * 2.0) * 0.12 +
+          texture(uTex, vUv + uDir * 3.0) * 0.06;
+      }`);
+
+    const pFinalRgb = compile(`#version 300 es
+      precision highp float;
+      in vec2 vUv;
+      uniform sampler2D uVideo;
+      uniform sampler2D uDisp;
+      uniform vec2 uInvSize;
+      out vec4 oCol;
+      void main() {
+        vec4 d = texture(uDisp, vUv);
+        float norm = max(0.38, d.w);
+        vec2 ampPx = d.xy / norm;
+        if (abs(ampPx.x) < 0.06 && abs(ampPx.y) < 0.06) {
+          oCol = vec4(texture(uVideo, vUv).rgb, 1.0);
+          return;
+        }
+        // Riesz (dx, dy) is already in WebGL (+u, +v) direction; backward warp shifts whole HD objects cleanly with zero halos
+        vec2 srcUv = clamp(vUv - ampPx * uInvSize, 0.0, 1.0);
+        oCol = vec4(texture(uVideo, srcUv).rgb, 1.0);
+      }`);
+
+    const pPeak = compile(`#version 300 es
+      precision highp float;
+      in vec2 vUv;
+      uniform sampler2D uDisp;
+      out vec4 oCol;
+      void main() {
+        vec4 d = texture(uDisp, vUv);
+        float p = d.z / max(0.38, d.w);
+        oCol = vec4(clamp(p / 12.0, 0.0, 1.0), 0.0, 0.0, 1.0);
+      }`);
+
+    if (!pRgbToY || !pBlur5 || !pCopy || !pLapSub || !pRieszStep || !pBox3 || !pReconstruct || !pMergeDisp || !pBlurDisp || !pFinalRgb || !pPeak) {
+      return;
+    }
+
+    Object.assign(this.programs, {
+      rgbToY: pRgbToY,
+      blur5: pBlur5,
+      copy: pCopy,
+      lapSub: pLapSub,
+      rieszStep: pRieszStep,
+      box3: pBox3,
+      reconstruct: pReconstruct,
+      mergeDisp: pMergeDisp,
+      blurDisp: pBlurDisp,
+      finalRgb: pFinalRgb,
+      peak: pPeak,
+    });
+    this.phaseSupported = true;
+  }
+
+  createTex(internalFmt, fmt, type, w, h, filter) {
+    const gl = this.gl;
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, internalFmt, w, h, 0, fmt, type, null);
+    return t;
+  }
+
+  createFbo(w, h, count = 1, rgba8 = false) {
+    const gl = this.gl;
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    const textures = [];
+    const bufs = [];
+    for (let i = 0; i < count; i++) {
+      const t = rgba8
+        ? this.createTex(gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, w, h, gl.LINEAR)
+        : this.createTex(gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, w, h, gl.LINEAR);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, t, 0);
+      textures.push(t);
+      bufs.push(gl.COLOR_ATTACHMENT0 + i);
+    }
+    gl.drawBuffers(bufs);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (!ok) {
+      gl.deleteFramebuffer(fb);
+      for (const t of textures) gl.deleteTexture(t);
+      return null;
+    }
+    return { fb, textures, w, h };
+  }
+
+  freeFbo(f) {
+    if (!f || !this.gl) return;
+    this.gl.deleteFramebuffer(f.fb);
+    for (const t of f.textures) this.gl.deleteTexture(t);
+  }
+
+  disposePyramid() {
+    if (!this.res) return;
+    const r = this.res;
+    this.freeFbo(r.base);
+    this.freeFbo(r.dispA);
+    this.freeFbo(r.dispB);
+    this.freeFbo(r.peak);
+    if (r.levels) {
+      for (const lv of r.levels) {
+        this.freeFbo(lv.g);
+        this.freeFbo(lv.tmp);
+        this.freeFbo(lv.up);
+        this.freeFbo(lv.band);
+        this.freeFbo(lv.stateA);
+        this.freeFbo(lv.stateB);
+        this.freeFbo(lv.blurTmp);
+        this.freeFbo(lv.out);
+      }
+    }
+    this.res = null;
+    this.initialized = false;
+  }
+
+  ensureSize(w, h, needPhase) {
+    // Preserve exact native pixel dimensions (no rounding crop!) so static HD details stay 1:1 pixel-sharp
+    const w0 = Math.max(320, Math.min(1920, Math.round(w)));
+    const h0 = Math.max(180, Math.min(1080, Math.round(h)));
+    if (this.canvas.width !== w0 || this.canvas.height !== h0) {
+      this.canvas.width = w0;
+      this.canvas.height = h0;
+    }
+    if (!needPhase) {
+      this.w0 = w0;
+      this.h0 = h0;
+      return true;
+    }
+    if (!this.phaseSupported) return false;
+    if (this.res && this.w0 === w0 && this.h0 === h0) return true;
+
+    this.disposePyramid();
+    this.w0 = w0;
+    this.h0 = h0;
+
+    // 4-scale Riesz Phase Pyramid starting at 1/2x native (640x360 -> 320x180 -> 160x90 -> 80x45 on 720p)
+    // feeding a unified Full-HD GPU warp so whole leaves, twigs & motors move crisply with zero blur or halos!
+    const levels = [];
+    let lw = Math.max(160, Math.round(w0 / 2));
+    let lh = Math.max(90, Math.round(h0 / 2));
+    for (let k = 0; k < 4; k++) {
+      levels.push({
+        w: lw,
+        h: lh,
+        scaleFactor: 2 << k, // 2, 4, 8, 16 native pixels per sample
+        ping: 0,
+        g: this.createFbo(lw, lh),
+        tmp: this.createFbo(lw, lh),
+        up: this.createFbo(lw, lh),
+        band: this.createFbo(lw, lh),
+        stateA: this.createFbo(lw, lh, 4),
+        stateB: this.createFbo(lw, lh, 4),
+        blurTmp: this.createFbo(lw, lh),
+        out: this.createFbo(lw, lh),
+      });
+      lw = Math.max(24, Math.round(lw / 2));
+      lh = Math.max(14, Math.round(lh / 2));
+    }
+
+    const last = levels[levels.length - 1];
+    const dispW = levels[1].w; // 1/4x native (e.g. 320x180 on 720p) — fast & smooth displacement field
+    const dispH = levels[1].h;
+    const r = {
+      levels,
+      base: this.createFbo(last.w, last.h),
+      dispA: this.createFbo(dispW, dispH),
+      dispB: this.createFbo(dispW, dispH),
+      peak: this.createFbo(64, 36, 1, true),
+    };
+
+    const allOk =
+      r.base &&
+      r.dispA &&
+      r.dispB &&
+      r.peak &&
+      r.levels.every((lv) => lv.g && lv.tmp && lv.up && lv.band && lv.stateA && lv.stateB && lv.blurTmp && lv.out);
+
+    this.res = r;
+    if (!allOk) {
+      this.disposePyramid();
+      this.phaseSupported = false;
+      return false;
+    }
+    this.initialized = false;
+    this.frameCount = 0;
+    return true;
+  }
+
+  uploadVideo(media) {
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D, this.videoTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, media);
+  }
+
+  uploadDisplacement(shiftX, shiftY, gw, gh, scaleX, scaleY) {
+    const gl = this.gl;
+    const n = gw * gh;
+    if (!this.dispFloatBuf || this.dispFloatBuf.length !== n * 4) {
+      this.dispFloatBuf = new Float32Array(n * 4);
+    }
+    const buf = this.dispFloatBuf;
+    for (let i = 0, j = 0; i < n; i++, j += 4) {
+      buf[j] = shiftX[i] * scaleX;
+      buf[j + 1] = shiftY[i] * scaleY;
+      buf[j + 2] = 0;
+      buf[j + 3] = 1;
+    }
+    if (!this.dispTex || this.gw !== gw || this.gh !== gh) {
+      if (this.dispTex) gl.deleteTexture(this.dispTex);
+      this.dispTex = this.createTex(gl.RGBA16F, gl.RGBA, gl.FLOAT, gw, gh, gl.LINEAR);
+      this.gw = gw;
+      this.gh = gh;
+    }
+    gl.bindTexture(gl.TEXTURE_2D, this.dispTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, gw, gh, 0, gl.RGBA, gl.FLOAT, buf);
+  }
+
+  drawPass(prog, targetFbo, w, h, bindings, uniforms) {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo ? targetFbo.fb : null);
+    gl.viewport(0, 0, w, h);
+    gl.useProgram(prog);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuf);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+    for (let i = 0; i < bindings.length; i++) {
+      const [name, tex] = bindings[i];
+      gl.activeTexture(gl.TEXTURE0 + i);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.uniform1i(gl.getUniformLocation(prog, name), i);
+    }
+    if (uniforms) {
+      for (const [name, val] of Object.entries(uniforms)) {
+        const loc = gl.getUniformLocation(prog, name);
+        if (loc === null) continue;
+        if (Array.isArray(val)) gl.uniform2f(loc, val[0], val[1]);
+        else gl.uniform1f(loc, val);
+      }
+    }
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  stepPhase(media, nativeW, nativeH, { alpha, fLow, fHigh, gate, smooth }) {
+    if (!this.ensureSize(nativeW, nativeH, true)) return null;
+    const gl = this.gl;
+    const r = this.res;
+    const P = this.programs;
+    const L = r.levels;
+    const numLevels = L.length;
+
+    this.uploadVideo(media);
+
+    // 1. RGB -> anti-aliased 1/2x Y + 4-scale Laplacian pyramid (1/2x, 1/4x, 1/8x, 1/16x)
+    this.drawPass(P.rgbToY, L[0].g, L[0].w, L[0].h, [['uVideo', this.videoTex]]);
+
+    for (let k = 0; k < numLevels; k++) {
+      const lv = L[k];
+      this.drawPass(P.blur5, lv.tmp, lv.w, lv.h, [['uTex', lv.g.textures[0]]], { uDir: [1 / lv.w, 0] });
+      if (k < numLevels - 1) {
+        const next = L[k + 1];
+        this.drawPass(P.blur5, lv.up, lv.w, lv.h, [['uTex', lv.tmp.textures[0]]], { uDir: [0, 1 / lv.h] });
+        this.drawPass(P.copy, next.g, next.w, next.h, [['uTex', lv.up.textures[0]]]);
+        this.drawPass(P.lapSub, lv.band, lv.w, lv.h, [
+          ['uFine', lv.g.textures[0]],
+          ['uCoarse', next.g.textures[0]],
+        ]);
+      } else {
+        this.drawPass(P.blur5, r.base, lv.w, lv.h, [['uTex', lv.tmp.textures[0]]], { uDir: [0, 1 / lv.h] });
+        this.drawPass(P.lapSub, lv.band, lv.w, lv.h, [
+          ['uFine', lv.g.textures[0]],
+          ['uCoarse', r.base.textures[0]],
+        ]);
+      }
+    }
+
+    // 2. Multi-scale Riesz quaternionic phase extraction -> sub-pixel displacement field Δx = (Δφ / ω) * scale
+    const gateScales = [0.75, 0.50, 0.32, 0.22];
+    const floorScales = [0.0068, 0.0028, 0.0012, 0.0006];
+    const isFirst = this.initialized ? 0 : 1;
+
+    for (let k = 0; k < numLevels; k++) {
+      const lv = L[k];
+      const prevSt = lv.ping === 0 ? lv.stateA : lv.stateB;
+      const nextSt = lv.ping === 0 ? lv.stateB : lv.stateA;
+      const ampGate = gate * gateScales[k];
+
+      this.drawPass(
+        P.rieszStep,
+        nextSt,
+        lv.w,
+        lv.h,
+        [
+          ['uBand', lv.band.textures[0]],
+          ['uPrevRiesz', prevSt.textures[0]],
+          ['uPrevPhase', prevSt.textures[1]],
+          ['uPrevTemp', prevSt.textures[2]],
+        ],
+        {
+          uTexel: [1 / lv.w, 1 / lv.h],
+          uFLow: fLow,
+          uFHigh: fHigh,
+          uAmpGate: ampGate,
+          uIsFirst: isFirst,
+        }
+      );
+
+      let wTex = nextSt.textures[3];
+      if (smooth >= 1) {
+        this.drawPass(P.box3, lv.blurTmp, lv.w, lv.h, [['uTex', wTex]], { uTexel: [1 / lv.w, 1 / lv.h] });
+        wTex = lv.blurTmp.textures[0];
+        if (smooth >= 2) {
+          this.drawPass(P.box3, lv.out, lv.w, lv.h, [['uTex', wTex]], { uTexel: [1 / lv.w, 1 / lv.h] });
+          this.drawPass(P.copy, lv.blurTmp, lv.w, lv.h, [['uTex', lv.out.textures[0]]]);
+          wTex = lv.blurTmp.textures[0];
+        }
+      }
+
+      this.drawPass(P.reconstruct, lv.out, lv.w, lv.h, [['uWeighted', wTex]], {
+        uScaleFactor: lv.scaleFactor,
+        uMinDispAmp: Math.max(4.0, ampGate * 2.0),
+        uPhaseFloor: Math.max(0.0015, gate * floorScales[k]),
+      });
+
+      lv.ping = 1 - lv.ping;
+    }
+    this.initialized = true;
+
+    // 3. Fuse all 4 Riesz scales into a unified amplified native-HD displacement field & smooth spatially
+    const maxShiftPx = Math.max(24, this.w0 * 0.045);
+    this.drawPass(
+      P.mergeDisp,
+      r.dispA,
+      r.dispA.w,
+      r.dispA.h,
+      [
+        ['uD1', L[0].out.textures[0]],
+        ['uD2', L[1].out.textures[0]],
+        ['uD3', L[2].out.textures[0]],
+        ['uD4', L[3].out.textures[0]],
+      ],
+      {
+        uAlpha: alpha,
+        uMaxShiftPx: maxShiftPx,
+      }
+    );
+
+    const blurPasses = smooth >= 2 ? 3 : smooth === 1 ? 2 : 1;
+    for (let p = 0; p < blurPasses; p++) {
+      this.drawPass(P.blurDisp, r.dispB, r.dispB.w, r.dispB.h, [['uTex', r.dispA.textures[0]]], { uDir: [1 / r.dispA.w, 0] });
+      this.drawPass(P.blurDisp, r.dispA, r.dispA.w, r.dispA.h, [['uTex', r.dispB.textures[0]]], { uDir: [0, 1 / r.dispA.h] });
+    }
+
+    // 4. Warp the 100% native Full-HD RGB video directly on GPU (zero blur on static regions, solid motion on moving objects!)
+    this.drawPass(
+      P.finalRgb,
+      null,
+      this.w0,
+      this.h0,
+      [
+        ['uVideo', this.videoTex],
+        ['uDisp', r.dispA.textures[0]],
+      ],
+      { uInvSize: [1 / this.w0, 1 / this.h0] }
+    );
+
+    // 5. Lightweight 64x36 peak displacement sample every 3 frames for ΔX_real calibration readout
+    this.frameCount += 1;
+    if (this.frameCount % 3 === 0) {
+      this.drawPass(P.peak, r.peak, 64, 36, [['uDisp', r.dispA.textures[0]]]);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, r.peak.fb);
+      gl.readPixels(0, 0, 64, 36, gl.RGBA, gl.UNSIGNED_BYTE, this.peakBuf);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      let maxB = 0;
+      for (let i = 0; i < this.peakBuf.length; i += 4) {
+        if (this.peakBuf[i] > maxB) maxB = this.peakBuf[i];
+      }
+      this.lastPeakPx = (maxB / 255) * 12.0 * (nativeW / this.w0);
+    }
+    return this.lastPeakPx;
+  }
+
+  stepWarp(media, nativeW, nativeH, shiftX, shiftY, gw, gh, workW, workH) {
+    if (!this.supported) return false;
+    this.ensureSize(nativeW, nativeH, false);
+    this.uploadVideo(media);
+    this.uploadDisplacement(shiftX, shiftY, gw, gh, 1 / workW, 1 / workH);
+    this.drawPass(this.programs.warp, null, this.w0, this.h0, [
+      ['uVideo', this.videoTex],
+      ['uDisp', this.dispTex],
+    ]);
+    return true;
+  }
+
+  stepVibration(nativeW, nativeH, shiftX, shiftY, gw, gh, dimBg) {
+    if (!this.supported) return false;
+    this.ensureSize(nativeW, nativeH, false);
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, this.w0, this.h0);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    this.uploadDisplacement(shiftX, shiftY, gw, gh, 1, 1);
+    this.drawPass(
+      this.programs.vibration,
+      null,
+      this.w0,
+      this.h0,
+      [['uDisp', this.dispTex]],
+      { uDimBg: dimBg ? 1.0 : 0.0 }
+    );
+    return true;
+  }
+
+  reset() {
+    this.initialized = false;
+    this.lastPeakPx = 0;
+    if (this.gl) {
+      this.gl.bindFramebuffer(this.gl.FRAMEBUFFER, null);
+      this.gl.clearColor(0, 0, 0, 0);
+      this.gl.clear(this.gl.COLOR_BUFFER_BIT);
+    }
+  }
+
+  destroy() {
+    this.disposePyramid();
+    if (!this.gl) return;
+    const gl = this.gl;
+    if (this.videoTex) gl.deleteTexture(this.videoTex);
+    if (this.dispTex) gl.deleteTexture(this.dispTex);
+    if (this.quadBuf) gl.deleteBuffer(this.quadBuf);
+    for (const p of Object.values(this.programs)) {
+      if (p) gl.deleteProgram(p);
+    }
+    this.programs = {};
+    this.gl = null;
+    this.supported = false;
+    this.phaseSupported = false;
+  }
+}
+
+/**
+ * Real-time Physical Motion Amplification supporting 3 modes & SD (CPU 252p) / HD (WebGL Full-HD GPU):
+ *  - 'phase': MIT Riesz Pyramid Phase-Based Video Magnification (Fourier shift theorem)
+ *  - 'warp': Sub-pixel Lucas-Kanade displacement field + bilinear pixel warp
+ *  - 'vibration': Displacement magnitude glow map
+ */
+class MotionAmplifier {
+  constructor(cameraId, getMediaEl, outCanvas, config, options = {}) {
+    this.cameraId = cameraId;
+    this.getMediaEl = getMediaEl;
+    this.outCanvas = outCanvas;
+    this.config = { ...DEFAULT_AMP_PREF, ...config };
+    this.config.mode = normalizeAmpMode(this.config.mode);
+    this.config.quality = normalizeAmpQuality(this.config.quality);
+    this.playbackMode = Boolean(options.playbackMode);
+    this.onMetrics = typeof options.onMetrics === 'function' ? options.onMetrics : null;
+
+    // Exact 16:9 work buffer divisible cleanly by 4 -> 112x63 displacement grid & SD 3-scale Riesz pyramid
+    this.w = 448;
+    this.h = 252;
+    this.scale = 4;
+    this.gw = this.w / this.scale; // 112
+    this.gh = this.h / this.scale; // 63
+
+    this.workCanvas = document.createElement('canvas');
+    this.workCanvas.width = this.w;
+    this.workCanvas.height = this.h;
+    this.workCtx = this.workCanvas.getContext('2d', { willReadFrequently: true });
+
+    this.outCtx = this.outCanvas ? this.outCanvas.getContext('2d') : null;
+    this.outImg = null;
+    this.glCanvas = null;
+    this.glEngine = null;
+
+    this.riesz = null;
+    this.currLuma = null;
+    this.refFast = null;
+    this.refSlow = null;
+    this.ixArr = null;
+    this.iyArr = null;
+    this.itArr = null;
+    this.shiftX = null;
+    this.shiftY = null;
+    this.blurX = null;
+    this.blurY = null;
+    this.initialized = false;
+    this.smoothPeakPx = 0;
+    this.rafId = null;
+    this.lastRun = 0;
+    this.lastFrameSig = null;
+    this.lastFrameTs = 0;
+
+    if (this.config.enabled) this.start();
+  }
+
+  ensureGlEngine() {
+    if (this.glEngine) return this.glEngine;
+    if (!this.outCanvas || !this.outCanvas.parentElement) return null;
+    const c = document.createElement('canvas');
+    c.className = this.outCanvas.className.replace(/\bhidden\b/g, '').trim() + ' amp-canvas-gl';
+    c.style.transform = this.outCanvas.style.transform;
+    c.style.filter = this.outCanvas.style.filter;
+    this.outCanvas.insertAdjacentElement('afterend', c);
+    const eng = new WebGLMotionEngine(c);
+    if (!eng.supported) {
+      eng.destroy();
+      c.remove();
+      return null;
+    }
+    this.glCanvas = c;
+    this.glEngine = eng;
+    return eng;
+  }
+
+  destroyGlEngine() {
+    if (this.glEngine) {
+      this.glEngine.destroy();
+      this.glEngine = null;
+    }
+    if (this.glCanvas) {
+      this.glCanvas.remove();
+      this.glCanvas = null;
+    }
+  }
+
+  syncCanvasVisibility(useGl) {
+    if (useGl && this.glCanvas) {
+      this.glCanvas.classList.remove('hidden');
+      this.glCanvas.style.transform = this.outCanvas ? this.outCanvas.style.transform : '';
+      this.glCanvas.style.filter = this.outCanvas ? this.outCanvas.style.filter : '';
+      if (this.outCanvas) this.outCanvas.classList.add('hidden');
+    } else {
+      if (this.glCanvas) this.glCanvas.classList.add('hidden');
+      if (this.outCanvas && this.config.enabled) this.outCanvas.classList.remove('hidden');
+    }
+  }
+
+  updateConfig(cfg) {
+    const wasEnabled = this.config.enabled;
+    const prevMode = this.config.mode;
+    const prevQuality = this.config.quality;
+    this.config = { ...DEFAULT_AMP_PREF, ...cfg };
+    this.config.mode = normalizeAmpMode(this.config.mode);
+    this.config.quality = normalizeAmpQuality(this.config.quality);
+    if (this.config.enabled && !wasEnabled) {
+      this.start();
+    } else if (!this.config.enabled && wasEnabled) {
+      this.stop();
+    } else if (this.config.enabled && (prevMode !== this.config.mode || prevQuality !== this.config.quality)) {
+      if (this.config.quality === 'sd') {
+        this.destroyGlEngine();
+        this.syncCanvasVisibility(false);
+      }
+      this.resetState();
+    }
+  }
+
+  start() {
+    if (this.rafId) return;
+    if (this.outCanvas) {
+      this.outCanvas.width = this.w;
+      this.outCanvas.height = this.h;
+      this.outCanvas.classList.remove('hidden');
+      this.outCtx = this.outCanvas.getContext('2d');
+      this.outImg = this.outCtx.createImageData(this.w, this.h);
+    }
+    const gLen = this.gw * this.gh;
+    this.riesz = new RieszPhaseEngine(this.w, this.h);
+    this.currLuma = new Float32Array(gLen);
+    this.refFast = new Float32Array(gLen);
+    this.refSlow = new Float32Array(gLen);
+    this.ixArr = new Float32Array(gLen);
+    this.iyArr = new Float32Array(gLen);
+    this.itArr = new Float32Array(gLen);
+    this.shiftX = new Float32Array(gLen);
+    this.shiftY = new Float32Array(gLen);
+    this.blurX = new Float32Array(gLen);
+    this.blurY = new Float32Array(gLen);
+    this.initialized = false;
+    this.smoothPeakPx = 0;
+    this.lastRun = 0;
+
+    const loop = (ts) => {
+      this.rafId = requestAnimationFrame(loop);
+      const minInterval = this.config.quality === 'hd' ? 32 : 42; // ~30fps GPU HD, ~24fps CPU SD
+      if (ts - this.lastRun < minInterval) return;
+      this.lastRun = ts;
+      this.step();
+    };
+    this.rafId = requestAnimationFrame(loop);
+  }
+
+  stop() {
+    if (this.rafId) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.destroyGlEngine();
+    if (this.outCanvas) {
+      this.outCanvas.classList.add('hidden');
+      if (this.outCtx) this.outCtx.clearRect(0, 0, this.outCanvas.width, this.outCanvas.height);
+    }
+    this.riesz = null;
+    this.currLuma = null;
+    this.refFast = null;
+    this.refSlow = null;
+    this.ixArr = null;
+    this.iyArr = null;
+    this.itArr = null;
+    this.shiftX = null;
+    this.shiftY = null;
+    this.blurX = null;
+    this.blurY = null;
+    this.outImg = null;
+    this.initialized = false;
+    this.smoothPeakPx = 0;
+    if (this.onMetrics) this.onMetrics({ peakSensorPx: 0 });
+  }
+
+  blurFieldSeparable(radius) {
+    const gw = this.gw;
+    const gh = this.gh;
+    const sx = this.shiftX;
+    const sy = this.shiftY;
+    const bx = this.blurX;
+    const by = this.blurY;
+    const span = radius * 2 + 1;
+
+    // Horizontal pass
+    for (let y = 0; y < gh; y++) {
+      const row = y * gw;
+      for (let x = 0; x < gw; x++) {
+        let ax = 0, ay = 0;
+        for (let dx = -radius; dx <= radius; dx++) {
+          const cx = x + dx < 0 ? 0 : x + dx >= gw ? gw - 1 : x + dx;
+          ax += sx[row + cx];
+          ay += sy[row + cx];
+        }
+        bx[row + x] = ax / span;
+        by[row + x] = ay / span;
+      }
+    }
+
+    // Vertical pass
+    for (let y = 0; y < gh; y++) {
+      for (let x = 0; x < gw; x++) {
+        let ax = 0, ay = 0;
+        for (let dy = -radius; dy <= radius; dy++) {
+          const cy = y + dy < 0 ? 0 : y + dy >= gh ? gh - 1 : y + dy;
+          ax += bx[cy * gw + x];
+          ay += by[cy * gw + x];
+        }
+        sx[y * gw + x] = ax / span;
+        sy[y * gw + x] = ay / span;
+      }
+    }
+  }
+
+  resetState() {
+    this.initialized = false;
+    this.smoothPeakPx = 0;
+    this.lastFrameSig = null;
+    this.lastFrameTs = 0;
+    if (this.riesz) this.riesz.reset();
+    if (this.glEngine) this.glEngine.reset();
+    if (this.shiftX) this.shiftX.fill(0);
+    if (this.shiftY) this.shiftY.fill(0);
+    if (this.outCtx && this.outCanvas) {
+      this.outCtx.clearRect(0, 0, this.outCanvas.width, this.outCanvas.height);
+    }
+  }
+
+  hasNewMediaFrame(media) {
+    // Skip duplicate identical frames on 10-15 fps CCTV streams so temporal bandpass never dilutes the motion signal!
+    const now = performance.now();
+    let sig = null;
+    if (media.tagName === 'IMG') {
+      sig = media.currentSrc || media.src || null;
+    } else if (media.tagName === 'VIDEO') {
+      if (typeof media.getVideoPlaybackQuality === 'function') {
+        const q = media.getVideoPlaybackQuality();
+        if (q && q.totalVideoFrames > 0) sig = `vf:${q.totalVideoFrames}`;
+      }
+      if (!sig) sig = `ct:${media.currentTime.toFixed(4)}`;
+    }
+    if (sig && sig === this.lastFrameSig && now - this.lastFrameTs < 250) {
+      return false;
+    }
+    this.lastFrameSig = sig;
+    this.lastFrameTs = now;
+    return true;
+  }
+
+  step() {
+    if (!this.outCtx || !this.outImg || !this.currLuma) return;
+    const media = this.getMediaEl();
+    if (!media) return;
+    if (media.tagName === 'VIDEO' && (media.readyState < 2 || media.videoWidth === 0)) return;
+    if (this.playbackMode && media.tagName === 'VIDEO' && (media.paused || media.ended)) return;
+    if (media.tagName === 'IMG' && (!media.complete || media.naturalWidth === 0)) return;
+    if (!this.hasNewMediaFrame(media)) return;
+
+    const nativeW = media.videoWidth || media.naturalWidth || 1280;
+    const nativeH = media.videoHeight || media.naturalHeight || 720;
+    const wantHd = this.config.quality === 'hd';
+    const speed = Math.max(10, Math.min(95, Number(this.config.speed) || 45));
+    const fLow = 0.015 + (speed / 100) * 0.14;
+    const fHigh = Math.min(0.96, fLow + 0.28 + (speed / 100) * 0.48);
+    const alpha = Math.max(1, Math.min(50, Number(this.config.strength) || 7));
+    const gate = Math.max(0, Math.min(25, Number(this.config.noiseGate ?? 5)));
+    const smooth = Math.max(0, Math.min(2, Math.round(Number(this.config.smooth ?? 2))));
+
+    // Mode 1: MIT Riesz Pyramid Phase-Based Video Magnification (HD = WebGL2 GPU native resolution, SD = CPU 448x252)
+    if (this.config.mode === 'phase') {
+      if (wantHd) {
+        const eng = this.ensureGlEngine();
+        if (eng && eng.phaseSupported) {
+          const peakPx = eng.stepPhase(media, nativeW, nativeH, { alpha, fLow, fHigh, gate, smooth });
+          if (peakPx !== null) {
+            this.syncCanvasVisibility(true);
+            this.smoothPeakPx = this.smoothPeakPx * 0.65 + peakPx * 0.35;
+            if (this.onMetrics) this.onMetrics({ peakSensorPx: this.smoothPeakPx });
+            return;
+          }
+        }
+      }
+      this.syncCanvasVisibility(false);
+      try {
+        this.workCtx.drawImage(media, 0, 0, this.w, this.h);
+      } catch {
+        return;
+      }
+      const src = this.workCtx.getImageData(0, 0, this.w, this.h).data;
+      const out = this.outImg.data;
+      if (this.riesz) {
+        const peakWorkPx = this.riesz.step(src, out, { alpha, fLow, fHigh, gate, smooth });
+        const peakSensorPx = peakWorkPx * (nativeW / this.w);
+        this.smoothPeakPx = this.smoothPeakPx * 0.65 + peakSensorPx * 0.35;
+        if (this.onMetrics) this.onMetrics({ peakSensorPx: this.smoothPeakPx });
+        this.outCtx.putImageData(this.outImg, 0, 0);
+      }
+      return;
+    }
+
+    try {
+      this.workCtx.drawImage(media, 0, 0, this.w, this.h);
+    } catch {
+      return;
+    }
+
+    const src = this.workCtx.getImageData(0, 0, this.w, this.h).data;
+    const out = this.outImg.data;
+
+    const w = this.w;
+    const h = this.h;
+    const gw = this.gw;
+    const gh = this.gh;
+    const sc = this.scale;
+    const currLuma = this.currLuma;
+    const refFast = this.refFast;
+    const refSlow = this.refSlow;
+
+    // 1. Anti-aliased 4x4 block-averaged luminance grid (suppresses H.264/MJPEG grain while keeping sub-pixel edge precision)
+    for (let gy = 0; gy < gh; gy++) {
+      const yBase = gy * sc;
+      const gRow = gy * gw;
+      for (let gx = 0; gx < gw; gx++) {
+        const xBase = gx * sc;
+        let sum = 0;
+        for (let dy = 0; dy < sc; dy++) {
+          let p = ((yBase + dy) * w + xBase) * 4;
+          for (let dx = 0; dx < sc; dx++, p += 4) {
+            sum += src[p] * 0.299 + src[p + 1] * 0.587 + src[p + 2] * 0.114;
+          }
+        }
+        currLuma[gRow + gx] = sum * 0.0625; // divide by 16
+      }
+    }
+
+    if (!this.initialized) {
+      refFast.set(currLuma);
+      refSlow.set(currLuma);
+      this.shiftX.fill(0);
+      this.shiftY.fill(0);
+      this.initialized = true;
+      if (wantHd) {
+        const eng = this.ensureGlEngine();
+        if (eng && eng.supported) {
+          this.syncCanvasVisibility(true);
+          if (this.config.mode === 'vibration') {
+            eng.stepVibration(nativeW, nativeH, this.shiftX, this.shiftY, gw, gh, this.config.vibDimBg !== false);
+          } else {
+            eng.stepWarp(media, nativeW, nativeH, this.shiftX, this.shiftY, gw, gh, w, h);
+          }
+          return;
+        }
+      }
+      this.syncCanvasVisibility(false);
+      out.set(src);
+      this.outCtx.putImageData(this.outImg, 0, 0);
+      return;
+    }
+
+    const isVibMap = this.config.mode === 'vibration';
+
+    const ixArr = this.ixArr;
+    const iyArr = this.iyArr;
+    const itArr = this.itArr;
+    const gLen = gw * gh;
+
+    // 2. Temporal bandpass on luminance: refSlow = resting equilibrium, refFast = instantaneous displaced state
+    for (let i = 0; i < gLen; i++) {
+      const l = currLuma[i];
+      refFast[i] += fHigh * (l - refFast[i]);
+      refSlow[i] += fLow * (l - refSlow[i]);
+      itArr[i] = refFast[i] - refSlow[i];
+    }
+
+    // Spatial gradients of the resting reference frame
+    for (let y = 0; y < gh; y++) {
+      const row = y * gw;
+      const yUp = y > 0 ? (y - 1) * gw : 0;
+      const yDn = y < gh - 1 ? (y + 1) * gw : (gh - 1) * gw;
+      for (let x = 0; x < gw; x++) {
+        const xl = x > 0 ? x - 1 : 0;
+        const xr = x < gw - 1 ? x + 1 : gw - 1;
+        ixArr[row + x] = 0.5 * (refSlow[row + xr] - refSlow[row + xl]);
+        iyArr[row + x] = 0.5 * (refSlow[yDn + x] - refSlow[yUp + x]);
+      }
+    }
+
+    // 3. Damped 5x5 Lucas-Kanade sub-pixel displacement estimation (u, v) per 4x4 cell
+    const shiftX = this.shiftX;
+    const shiftY = this.shiftY;
+    const gateLuma = gate * 0.35;
+    const lambda = 75;
+    const rawCap = 1.2; // grid cells (4.8px true motion before saturation)
+    const maxShiftPx = 22; // max physical warp displacement at 448x252 (~63px on 720p)
+    const gainPx = sc * alpha;
+    let peakRawWorkPx = 0;
+
+    for (let y = 0; y < gh; y++) {
+      const y0 = y < 2 ? 0 : y - 2;
+      const y1 = y > gh - 3 ? gh - 1 : y + 2;
+      for (let x = 0; x < gw; x++) {
+        const x0 = x < 2 ? 0 : x - 2;
+        const x1 = x > gw - 3 ? gw - 1 : x + 2;
+        let A = 0, B = 0, C = 0, D = 0, E = 0, sumAbsIt = 0, cnt = 0;
+
+        for (let py = y0; py <= y1; py++) {
+          const pRow = py * gw;
+          for (let px = x0; px <= x1; px++) {
+            const idx = pRow + px;
+            const ix = ixArr[idx];
+            const iy = iyArr[idx];
+            const it = itArr[idx];
+            A += ix * ix;
+            B += ix * iy;
+            C += iy * iy;
+            D += ix * it;
+            E += iy * it;
+            sumAbsIt += it < 0 ? -it : it;
+            cnt += 1;
+          }
+        }
+
+        const gi = y * gw + x;
+        const avgAbsIt = sumAbsIt / cnt;
+        if (avgAbsIt <= gateLuma || A + C < 24) {
+          shiftX[gi] = 0;
+          shiftY[gi] = 0;
+          continue;
+        }
+
+        const softGate = (avgAbsIt - gateLuma) / avgAbsIt;
+        const A2 = A + lambda;
+        const C2 = C + lambda;
+        const det = A2 * C2 - B * B;
+        if (det < 100) {
+          shiftX[gi] = 0;
+          shiftY[gi] = 0;
+          continue;
+        }
+
+        let u = ((-C2 * D + B * E) / det) * softGate;
+        let v = ((B * D - A2 * E) / det) * softGate;
+
+        const rawMag = Math.hypot(u, v);
+        if (rawMag > 0.0005) {
+          const capped = rawCap * Math.tanh(rawMag / rawCap);
+          const s = capped / rawMag;
+          u *= s;
+          v *= s;
+          const realWorkPx = capped * sc;
+          if (realWorkPx > peakRawWorkPx) peakRawWorkPx = realWorkPx;
+        }
+
+        let pxDx = u * gainPx;
+        let pxDy = v * gainPx;
+        const ampMag = Math.hypot(pxDx, pxDy);
+        if (ampMag > 0.01) {
+          const sat = maxShiftPx * Math.tanh(ampMag / maxShiftPx);
+          const s = sat / ampMag;
+          pxDx *= s;
+          pxDy *= s;
+        }
+
+        shiftX[gi] = pxDx;
+        shiftY[gi] = pxDy;
+      }
+    }
+
+    // 4. Spatial coherence smoothing so entire leaves / motor housings move smoothly as solid objects
+    if (smooth === 1) {
+      this.blurFieldSeparable(1);
+      this.blurFieldSeparable(1);
+    } else if (smooth >= 2) {
+      this.blurFieldSeparable(2);
+      this.blurFieldSeparable(2);
+    } else {
+      // Gentle single pass even at "Off" avoids block seams during warp
+      this.blurFieldSeparable(1);
+    }
+
+    // 5. Render output: HD uses WebGL GPU (native Full-HD warp / transparent HD vibration overlay); SD uses fast 252p CPU
+    if (wantHd) {
+      const eng = this.ensureGlEngine();
+      if (eng && eng.supported) {
+        this.syncCanvasVisibility(true);
+        const ok = isVibMap
+          ? eng.stepVibration(nativeW, nativeH, shiftX, shiftY, gw, gh, this.config.vibDimBg !== false)
+          : eng.stepWarp(media, nativeW, nativeH, shiftX, shiftY, gw, gh, w, h);
+        if (ok) {
+          const peakSensorPx = peakRawWorkPx * (nativeW / this.w);
+          this.smoothPeakPx = this.smoothPeakPx * 0.65 + peakSensorPx * 0.35;
+          if (this.onMetrics) this.onMetrics({ peakSensorPx: this.smoothPeakPx });
+          return;
+        }
+      }
+    }
+
+    this.syncCanvasVisibility(false);
+    const maxX = w - 1.001;
+    const maxY = h - 1.001;
+    const invSc = 1 / sc;
+
+    if (!isVibMap) {
+      for (let y = 0; y < h; y++) {
+        const gyf = y * invSc - 0.5;
+        const gy0 = gyf < 0 ? 0 : gyf >= gh - 1 ? gh - 2 : gyf | 0;
+        const gy1 = gy0 + 1;
+        const fy = gyf < 0 ? 0 : gyf > gh - 1 ? 1 : gyf - gy0;
+        const fy0 = 1 - fy;
+        const gRow0 = gy0 * gw;
+        const gRow1 = gy1 * gw;
+        const dstRow = y * w;
+
+        for (let x = 0; x < w; x++) {
+          const gxf = x * invSc - 0.5;
+          const gx0 = gxf < 0 ? 0 : gxf >= gw - 1 ? gw - 2 : gxf | 0;
+          const gx1 = gx0 + 1;
+          const fx = gxf < 0 ? 0 : gxf > gw - 1 ? 1 : gxf - gx0;
+          const fx0 = 1 - fx;
+
+          const i00 = gRow0 + gx0;
+          const i10 = gRow0 + gx1;
+          const i01 = gRow1 + gx0;
+          const i11 = gRow1 + gx1;
+
+          const w00 = fx0 * fy0;
+          const w10 = fx * fy0;
+          const w01 = fx0 * fy;
+          const w11 = fx * fy;
+
+          const dx = shiftX[i00] * w00 + shiftX[i10] * w10 + shiftX[i01] * w01 + shiftX[i11] * w11;
+          const dy = shiftY[i00] * w00 + shiftY[i10] * w10 + shiftY[i01] * w01 + shiftY[i11] * w11;
+
+          const j = (dstRow + x) * 4;
+          if (dx > -0.08 && dx < 0.08 && dy > -0.08 && dy < 0.08) {
+            out[j] = src[j];
+            out[j + 1] = src[j + 1];
+            out[j + 2] = src[j + 2];
+            out[j + 3] = 255;
+            continue;
+          }
+
+          let sx = x - dx;
+          let sy = y - dy;
+          if (sx < 0) sx = 0; else if (sx > maxX) sx = maxX;
+          if (sy < 0) sy = 0; else if (sy > maxY) sy = maxY;
+
+          const x0 = sx | 0;
+          const y0 = sy | 0;
+          const tx = sx - x0;
+          const ty = sy - y0;
+          const tx0 = 1 - tx;
+          const ty0 = 1 - ty;
+
+          const p00 = (y0 * w + x0) * 4;
+          const p10 = p00 + 4;
+          const p01 = p00 + w * 4;
+          const p11 = p01 + 4;
+
+          const b00 = tx0 * ty0;
+          const b10 = tx * ty0;
+          const b01 = tx0 * ty;
+          const b11 = tx * ty;
+
+          out[j] = src[p00] * b00 + src[p10] * b10 + src[p01] * b01 + src[p11] * b11;
+          out[j + 1] = src[p00 + 1] * b00 + src[p10 + 1] * b10 + src[p01 + 1] * b01 + src[p11 + 1] * b11;
+          out[j + 2] = src[p00 + 2] * b00 + src[p10 + 2] * b10 + src[p01 + 2] * b01 + src[p11 + 2] * b11;
+          out[j + 3] = 255;
+        }
+      }
+    } else {
+      // Vibration Map: highlights physical displacement amplitude in glowing cyan -> yellow -> orange
+      const dimBg = this.config.vibDimBg !== false;
+      for (let y = 0; y < h; y++) {
+        const gyf = y * invSc - 0.5;
+        const gy0 = gyf < 0 ? 0 : gyf >= gh - 1 ? gh - 2 : gyf | 0;
+        const gy1 = gy0 + 1;
+        const fy = gyf < 0 ? 0 : gyf > gh - 1 ? 1 : gyf - gy0;
+        const fy0 = 1 - fy;
+        const gRow0 = gy0 * gw;
+        const gRow1 = gy1 * gw;
+        const dstRow = y * w;
+
+        for (let x = 0; x < w; x++) {
+          const gxf = x * invSc - 0.5;
+          const gx0 = gxf < 0 ? 0 : gxf >= gw - 1 ? gw - 2 : gxf | 0;
+          const gx1 = gx0 + 1;
+          const fx = gxf < 0 ? 0 : gxf > gw - 1 ? 1 : gxf - gx0;
+          const fx0 = 1 - fx;
+
+          const i00 = gRow0 + gx0;
+          const i10 = gRow0 + gx1;
+          const i01 = gRow1 + gx0;
+          const i11 = gRow1 + gx1;
+
+          const w00 = fx0 * fy0;
+          const w10 = fx * fy0;
+          const w01 = fx0 * fy;
+          const w11 = fx * fy;
+
+          const dx = shiftX[i00] * w00 + shiftX[i10] * w10 + shiftX[i01] * w01 + shiftX[i11] * w11;
+          const dy = shiftY[i00] * w00 + shiftY[i10] * w10 + shiftY[i01] * w01 + shiftY[i11] * w11;
+          const mag = Math.hypot(dx, dy);
+          const e = Math.min(1, mag / 9.0);
+
+          const j = (dstRow + x) * 4;
+          if (dimBg) {
+            const baseR = src[j] * 0.28;
+            const baseG = src[j + 1] * 0.28;
+            const baseB = src[j + 2] * 0.34;
+
+            const hiR = e < 0.45 ? e * 120 : 54 + ((e - 0.45) / 0.55) * 201;
+            const hiG = e < 0.5 ? e * 2 * 235 : 235 - ((e - 0.5) / 0.5) * 145;
+            const hiB = e < 0.45 ? (e / 0.45) * 255 : 255 * (1 - (e - 0.45) / 0.55);
+
+            const nr = baseR + hiR;
+            const ng = baseG + hiG;
+            const nb = baseB + hiB;
+
+            out[j] = nr > 255 ? 255 : nr;
+            out[j + 1] = ng > 255 ? 255 : ng;
+            out[j + 2] = nb > 255 ? 255 : nb;
+            out[j + 3] = 255;
+          } else {
+            if (e < 0.03) {
+              out[j] = src[j];
+              out[j + 1] = src[j + 1];
+              out[j + 2] = src[j + 2];
+              out[j + 3] = 255;
+              continue;
+            }
+            // Full-brightness live video with vivid alpha-blended vibration heatmap
+            const heatR = e < 0.45 ? 34 + (e / 0.45) * 216 : 250;
+            const heatG = e < 0.5 ? 211 + (e / 0.5) * 25 : 236 - ((e - 0.5) / 0.5) * 140;
+            const heatB = e < 0.45 ? 238 - (e / 0.45) * 180 : 58 * (1 - (e - 0.45) / 0.55);
+            const blend = Math.min(0.82, e * 1.05);
+            const inv = 1 - blend;
+            out[j] = src[j] * inv + heatR * blend;
+            out[j + 1] = src[j + 1] * inv + heatG * blend;
+            out[j + 2] = src[j + 2] * inv + heatB * blend;
+            out[j + 3] = 255;
+          }
+        }
+      }
+    }
+
+    const peakSensorPx = peakRawWorkPx * (nativeW / this.w);
+    this.smoothPeakPx = this.smoothPeakPx * 0.65 + peakSensorPx * 0.35;
+    if (this.onMetrics) this.onMetrics({ peakSensorPx: this.smoothPeakPx });
+    this.outCtx.putImageData(this.outImg, 0, 0);
+  }
+
+  destroy() {
+    this.stop();
   }
 }
 
@@ -749,6 +3281,242 @@ class MsePlayer {
     this.destroyed = true;
     this.videoEl.removeEventListener('error', this.onVideoError);
     this.cleanupMediaSource();
+  }
+}
+
+/**
+ * Browser-local USB / built-in webcam player via MediaDevices.getUserMedia.
+ * Drives live video, status badges, and optional microphone audio level monitoring.
+ */
+class WebcamPlayer {
+  constructor(cam, videoEl, onStatus, onAudioLevel) {
+    this.cam = cam;
+    this.videoEl = videoEl;
+    this.onStatus = onStatus;
+    this.onAudioLevel = onAudioLevel;
+    this.stream = null;
+    this.audioCtx = null;
+    this.analyser = null;
+    this.gainNode = null;
+    this.audioTimer = null;
+    this.noiseFloor = null;
+    this.holdUntil = 0;
+    this.running = false;
+    this.micEnabled = Boolean(cam.micEnabled);
+    this.volume = (state.volumes.get(cam.id) ?? 0) / 100; // Default 0% speaker output to avoid laptop feedback
+  }
+
+  getResolutionConstraint() {
+    const res = this.cam.webcamResolution || '720p';
+    if (res === '1080p') return { width: { ideal: 1920 }, height: { ideal: 1080 } };
+    if (res === '480p') return { width: { ideal: 640 }, height: { ideal: 480 } };
+    return { width: { ideal: 1280 }, height: { ideal: 720 } };
+  }
+
+  emitStatus(patch) {
+    if (!this.onStatus) return;
+    this.onStatus({
+      id: this.cam.id,
+      source: 'webcam',
+      micEnabled: this.micEnabled,
+      ...patch,
+    });
+  }
+
+  async start() {
+    this.stop(true);
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      this.emitStatus({
+        state: 'error',
+        message: 'Webcam unavailable',
+        lastError: 'Browser requires localhost or HTTPS for navigator.mediaDevices.getUserMedia',
+      });
+      return;
+    }
+
+    this.running = true;
+    this.emitStatus({ state: 'connecting', message: 'Opening local webcam...', lastError: '' });
+
+    const videoConstraint = { ...this.getResolutionConstraint() };
+    if (this.cam.webcamDeviceId) {
+      videoConstraint.deviceId = { ideal: this.cam.webcamDeviceId };
+    }
+
+    try {
+      let stream = null;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: videoConstraint,
+          audio: this.micEnabled,
+        });
+      } catch (err) {
+        // Fallback to video-only if mic permission or audio device fails
+        if (this.micEnabled) {
+          this.micEnabled = false;
+          stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false });
+        } else {
+          throw err;
+        }
+      }
+
+      if (!this.running) {
+        for (const t of stream.getTracks()) t.stop();
+        return;
+      }
+
+      this.stream = stream;
+      this.videoEl.srcObject = stream;
+      this.videoEl.muted = true; // Audio output is routed via Web Audio gainNode when user raises volume
+      await this.videoEl.play().catch(() => {});
+
+      const vTrack = stream.getVideoTracks()[0];
+      const settings = vTrack && vTrack.getSettings ? vTrack.getSettings() : {};
+      const width = settings.width || this.videoEl.videoWidth || 1280;
+      const height = settings.height || this.videoEl.videoHeight || 720;
+      const fps = settings.frameRate ? Math.round(settings.frameRate) : 30;
+
+      if (vTrack) {
+        vTrack.addEventListener('ended', () => {
+          if (this.running) {
+            this.emitStatus({ state: 'error', message: 'Webcam disconnected', lastError: 'Camera stream ended' });
+          }
+        });
+      }
+
+      this.emitStatus({
+        state: 'streaming',
+        message: 'Local Webcam Live',
+        width,
+        height,
+        fps,
+        lastError: '',
+      });
+
+      if (this.micEnabled && stream.getAudioTracks().length > 0) {
+        this.startAudioMonitor(stream);
+      }
+    } catch (err) {
+      this.running = false;
+      this.emitStatus({
+        state: 'error',
+        message: 'Webcam access denied or unavailable',
+        lastError: err && err.message ? err.message : 'Could not open local webcam',
+      });
+    }
+  }
+
+  startAudioMonitor(stream) {
+    this.stopAudioMonitor();
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      this.audioCtx = new AudioCtx();
+      const src = this.audioCtx.createMediaStreamSource(stream);
+      this.analyser = this.audioCtx.createAnalyser();
+      this.analyser.fftSize = 256;
+      this.gainNode = this.audioCtx.createGain();
+      this.gainNode.gain.value = this.volume;
+      src.connect(this.analyser);
+      this.analyser.connect(this.gainNode);
+      this.gainNode.connect(this.audioCtx.destination);
+
+      const timeBuf = new Float32Array(this.analyser.fftSize);
+      this.noiseFloor = null;
+      this.holdUntil = 0;
+
+      this.audioTimer = setInterval(() => {
+        if (!this.analyser || !this.running || !this.micEnabled) return;
+        this.analyser.getFloatTimeDomainData(timeBuf);
+        let sumSq = 0;
+        const bSums = [0, 0, 0, 0];
+        const bCnts = [0, 0, 0, 0];
+        for (let i = 0; i < timeBuf.length; i++) {
+          const sq = timeBuf[i] * timeBuf[i];
+          sumSq += sq;
+          const bi = Math.min(3, Math.floor((i * 4) / timeBuf.length));
+          bSums[bi] += sq;
+          bCnts[bi] += 1;
+        }
+        const rms = Math.sqrt(sumSq / timeBuf.length);
+        const level = Math.min(100, Math.round(rms * 380));
+        const bars = bSums.map((s, idx) =>
+          Math.max(15, Math.min(100, Math.round(Math.sqrt(s / Math.max(1, bCnts[idx])) * 420)))
+        );
+        const now = Date.now();
+        if (this.noiseFloor === null) this.noiseFloor = Math.min(level, 20);
+        else if (level <= this.noiseFloor + 10) this.noiseFloor = this.noiseFloor * 0.94 + level * 0.06;
+        else this.noiseFloor = this.noiseFloor * 0.996 + level * 0.004;
+
+        const excess = Math.max(0, level - this.noiseFloor);
+        const instant = level >= 12 && (excess >= 8 || level >= 36);
+        if (instant) this.holdUntil = now + 1150;
+        if (this.onAudioLevel) {
+          this.onAudioLevel({ level, excess, active: instant || now < this.holdUntil, bars });
+        }
+      }, 90);
+    } catch {
+      // ignore audio monitor error
+    }
+  }
+
+  stopAudioMonitor() {
+    if (this.audioTimer) {
+      clearInterval(this.audioTimer);
+      this.audioTimer = null;
+    }
+    if (this.audioCtx) {
+      this.audioCtx.close().catch(() => {});
+      this.audioCtx = null;
+      this.analyser = null;
+      this.gainNode = null;
+    }
+    if (this.onAudioLevel) {
+      this.onAudioLevel({ level: 0, excess: 0, active: false, bars: [15, 15, 15, 15] });
+    }
+  }
+
+  setVolume(pct) {
+    this.volume = Math.max(0, Math.min(1, Number(pct) / 100));
+    if (this.gainNode) this.gainNode.gain.value = this.volume;
+  }
+
+  async setMicEnabled(enabled) {
+    this.micEnabled = Boolean(enabled);
+    if (!this.running) return;
+    if (this.micEnabled) {
+      if (this.stream && this.stream.getAudioTracks().length > 0) {
+        for (const t of this.stream.getAudioTracks()) t.enabled = true;
+        this.startAudioMonitor(this.stream);
+      } else {
+        await this.start();
+      }
+    } else {
+      if (this.stream) {
+        for (const t of this.stream.getAudioTracks()) t.enabled = false;
+      }
+      this.stopAudioMonitor();
+    }
+  }
+
+  stop(silent = false) {
+    this.running = false;
+    this.stopAudioMonitor();
+    if (this.stream) {
+      for (const t of this.stream.getTracks()) {
+        try { t.stop(); } catch {}
+      }
+      this.stream = null;
+    }
+    if (this.videoEl) {
+      this.videoEl.srcObject = null;
+    }
+    if (!silent) {
+      this.emitStatus({ state: 'stopped', message: 'Webcam stopped', fps: 0, lastError: '' });
+    }
+  }
+
+  destroy() {
+    this.stop(true);
   }
 }
 
@@ -930,11 +3698,111 @@ function renderJpegFrame(cameraId, bytes) {
   if (prevUrl) URL.revokeObjectURL(prevUrl);
 }
 
+function setEqBars(container, bars) {
+  if (!container) return;
+  const kids = container.children;
+  for (let i = 0; i < kids.length && i < bars.length; i++) {
+    kids[i].style.height = `${Math.max(15, Math.min(100, bars[i]))}%`;
+  }
+}
+
+function updateGlobalSoundBanner() {
+  if (!els.soundSourceBadge) return;
+  let micEnabledCount = 0;
+  const activeSources = [];
+
+  for (const cam of state.cameras.values()) {
+    if (cam.micEnabled) {
+      micEnabledCount += 1;
+      const act = state.soundActivity.get(cam.id);
+      if (act && act.active) {
+        activeSources.push({ cam, ...act });
+      }
+    }
+  }
+
+  if (micEnabledCount === 0) {
+    state.topSoundCameraId = null;
+    els.soundSourceBadge.classList.add('hidden');
+    els.soundSourceBadge.classList.remove('active', 'listening');
+    return;
+  }
+
+  els.soundSourceBadge.classList.remove('hidden');
+
+  if (activeSources.length === 0) {
+    state.topSoundCameraId = null;
+    els.soundSourceBadge.classList.remove('active');
+    els.soundSourceBadge.classList.add('listening');
+    els.soundSourceText.textContent =
+      micEnabledCount === 1 ? '1 Mic Listening' : `${micEnabledCount} Mics Listening`;
+    els.soundSourceBadge.title = 'Camera microphones enabled — active sound source will highlight here';
+    setEqBars(els.soundSourceEq, [18, 22, 18, 16]);
+    return;
+  }
+
+  // Pick camera with strongest audio above its ambient noise floor
+  activeSources.sort((a, b) => b.excess - a.excess || b.level - a.level);
+  const top = activeSources[0];
+  state.topSoundCameraId = top.cam.id;
+
+  els.soundSourceBadge.classList.remove('listening');
+  els.soundSourceBadge.classList.add('active');
+  const extra = activeSources.length > 1 ? ` (+${activeSources.length - 1})` : '';
+  els.soundSourceText.textContent = `Sound: ${top.cam.name}${extra}`;
+  els.soundSourceBadge.title = activeSources
+    .map((s) => `${s.cam.name}: ${s.level}%`)
+    .join(' · ') + ' — click to jump to camera';
+  setEqBars(els.soundSourceEq, top.bars || [40, 75, 55, 65]);
+}
+
+function updateCameraSoundUi(cameraId, info) {
+  const { level = 0, excess = 0, active = false, bars = [15, 15, 15, 15] } = info || {};
+  state.soundActivity.set(cameraId, { level, excess, active, bars, ts: Date.now() });
+
+  const card = els.grid.querySelector(`[data-cam-id="${cameraId}"]`);
+  if (card) {
+    const meter = card.querySelector('[data-role="audio-meter"]');
+    const txt = card.querySelector('[data-role="audio-level-text"]');
+    const soundPill = card.querySelector('[data-role="sound-pill"]');
+    const soundPillLvl = card.querySelector('[data-role="sound-pill-lvl"]');
+    const headerSound = card.querySelector('[data-role="header-sound"]');
+    const hudMic = card.querySelector('[data-role="hud-mic"]');
+    const micTbBtn = card.querySelector('.cam-toolbar [data-action="toggle-mic"]');
+
+    if (meter) meter.style.width = `${level}%`;
+    if (txt) txt.textContent = active ? `${level}% · Active` : `${level}%`;
+
+    card.classList.toggle('sound-active', active);
+    if (soundPill) soundPill.classList.toggle('hidden', !active);
+    if (soundPillLvl) soundPillLvl.textContent = `${level}%`;
+    if (headerSound) headerSound.classList.toggle('hidden', !active);
+    if (hudMic) hudMic.classList.toggle('speaking', active);
+    if (micTbBtn) micTbBtn.classList.toggle('sound-pulse', active);
+
+    setEqBars(card.querySelector('[data-role="stage-eq"]'), bars);
+    setEqBars(card.querySelector('[data-role="header-eq"]'), bars);
+    setEqBars(card.querySelector('[data-role="hud-eq"]'), bars);
+  }
+
+  updateVerticalTabAlerts(cameraId, { sound: active });
+  updateGlobalSoundBanner();
+}
+
 function syncMicAudioState(cameraId, enabled) {
   const audioPlayer = state.audioPlayers.get(cameraId);
   if (audioPlayer) {
     if (enabled) audioPlayer.enable();
     else audioPlayer.disable();
+  }
+  const webcamPlayer = state.webcamPlayers.get(cameraId);
+  if (webcamPlayer) {
+    webcamPlayer.setMicEnabled(enabled);
+  }
+  if (!enabled) {
+    updateCameraSoundUi(cameraId, { level: 0, excess: 0, active: false, bars: [15, 15, 15, 15] });
+  } else {
+    updateGlobalSoundBanner();
   }
   const card = els.grid.querySelector(`[data-cam-id="${cameraId}"]`);
   if (!card) return;
@@ -954,6 +3822,259 @@ function syncMicAudioState(cameraId, enabled) {
   }
 }
 
+// --- Vertical Tabs, Minimize & Drag-and-Drop Reorder ---
+
+function saveMinimizedCams() {
+  saveJsonPref(STORAGE_MINIMIZED_KEY, Array.from(state.minimizedCams));
+}
+
+function setCameraMinimized(cameraId, minimized) {
+  if (minimized) {
+    state.minimizedCams.add(cameraId);
+  } else {
+    state.minimizedCams.delete(cameraId);
+  }
+  saveMinimizedCams();
+
+  const card = els.grid.querySelector(`[data-cam-id="${cameraId}"]`);
+  if (card) {
+    card.classList.toggle('minimized', minimized);
+    const btn = card.querySelector('[data-action="toggle-minimize"]');
+    if (btn) {
+      btn.textContent = minimized ? '▢' : '─';
+      btn.title = minimized ? 'Restore camera window' : 'Minimize camera window';
+    }
+  }
+
+  if (minimized && state.selectedCameraId === cameraId) {
+    const nextVisible = Array.from(state.cameras.keys()).find((id) => !state.minimizedCams.has(id));
+    selectCamera(nextVisible || null);
+  }
+  renderVerticalTabs();
+  updateMinimizedUi();
+}
+
+function restoreAllMinimizedCams() {
+  for (const id of Array.from(state.minimizedCams)) {
+    state.minimizedCams.delete(id);
+    const card = els.grid.querySelector(`[data-cam-id="${id}"]`);
+    if (card) {
+      card.classList.remove('minimized');
+      const btn = card.querySelector('[data-action="toggle-minimize"]');
+      if (btn) {
+        btn.textContent = '─';
+        btn.title = 'Minimize camera window';
+      }
+    }
+  }
+  saveMinimizedCams();
+  if (!state.selectedCameraId || !state.cameras.has(state.selectedCameraId)) {
+    const firstId = state.cameras.keys().next().value;
+    if (firstId) selectCamera(firstId);
+  }
+  renderVerticalTabs();
+  updateMinimizedUi();
+}
+
+function updateMinimizedUi() {
+  const existingMinIds = Array.from(state.minimizedCams).filter((id) => state.cameras.has(id));
+  const allMin = state.cameras.size > 0 && existingMinIds.length === state.cameras.size;
+
+  if (els.allMinimizedState) {
+    els.allMinimizedState.classList.toggle('hidden', !allMin);
+  }
+  if (els.btnVtabRestoreAll) {
+    els.btnVtabRestoreAll.classList.toggle('hidden', existingMinIds.length === 0);
+  }
+
+  // Fallback taskbar dock when Vertical Tabs is disabled so minimized cameras are always 1 click away
+  if (els.minimizedDock) {
+    const showDock = !state.vtabsEnabled && existingMinIds.length > 0;
+    els.minimizedDock.classList.toggle('hidden', !showDock);
+    if (showDock) {
+      els.minimizedDock.innerHTML = '<span>Minimized:</span>';
+      for (const id of existingMinIds) {
+        const cam = state.cameras.get(id);
+        if (!cam) continue;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'chip-btn active';
+        b.textContent = `▢ ${cam.name}`;
+        b.title = `Restore ${cam.name}`;
+        b.addEventListener('click', () => {
+          setCameraMinimized(id, false);
+          selectCamera(id);
+        });
+        els.minimizedDock.appendChild(b);
+      }
+      if (existingMinIds.length > 1) {
+        const allBtn = document.createElement('button');
+        allBtn.type = 'button';
+        allBtn.className = 'chip-btn';
+        allBtn.textContent = 'Restore All';
+        allBtn.addEventListener('click', restoreAllMinimizedCams);
+        els.minimizedDock.appendChild(allBtn);
+      }
+    }
+  }
+}
+
+function updateVerticalTabAlerts(cameraId, patch) {
+  const tab = els.vtabsList ? els.vtabsList.querySelector(`[data-vtab-id="${cameraId}"]`) : null;
+  if (!tab) return;
+  if (patch.motion !== undefined) {
+    tab.classList.toggle('motion-alert', Boolean(patch.motion));
+    const mEl = tab.querySelector('[data-vtab-motion]');
+    if (mEl) mEl.classList.toggle('hidden', !patch.motion);
+  }
+  if (patch.sound !== undefined) {
+    tab.classList.toggle('sound-active', Boolean(patch.sound));
+    const sEl = tab.querySelector('[data-vtab-sound]');
+    if (sEl) sEl.classList.toggle('hidden', !patch.sound);
+  }
+}
+
+function applyGridLayoutClass() {
+  els.grid.className = `camera-grid layout-${state.gridLayout}`;
+}
+
+function syncVerticalTabSelection() {
+  if (!els.vtabsList) return;
+  for (const btn of els.vtabsList.querySelectorAll('.vtab-btn')) {
+    const id = btn.dataset.vtabId;
+    btn.classList.toggle(
+      'active',
+      Boolean(state.selectedCameraId && id === state.selectedCameraId && !state.minimizedCams.has(id))
+    );
+  }
+}
+
+function setVerticalTabsEnabled(enabled) {
+  state.vtabsEnabled = Boolean(enabled);
+  try {
+    localStorage.setItem(STORAGE_VTABS_KEY, state.vtabsEnabled ? '1' : '0');
+  } catch {}
+  els.vtabsSidebar.classList.toggle('hidden', !state.vtabsEnabled);
+  els.btnVerticalTabs.classList.toggle('active', state.vtabsEnabled);
+  renderVerticalTabs();
+  applyGridLayoutClass();
+  updateMinimizedUi();
+}
+
+function renderVerticalTabs() {
+  if (!els.vtabsList) return;
+  els.vtabsList.innerHTML = '';
+  for (const cam of state.cameras.values()) {
+    const st = cam.status || { state: 'stopped' };
+    const isMin = state.minimizedCams.has(cam.id);
+    const isSelected = !isMin && state.selectedCameraId === cam.id;
+    const snd = state.soundActivity.get(cam.id);
+    const card = els.grid.querySelector(`[data-cam-id="${cam.id}"]`);
+    const hasMotion = Boolean(card && card.classList.contains('motion-alert'));
+    const hasSound = Boolean(snd && snd.active);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `vtab-btn ${isSelected ? 'active' : ''} ${isMin ? 'minimized-tab' : ''} ${hasMotion ? 'motion-alert' : ''} ${hasSound ? 'sound-active' : ''}`;
+    btn.dataset.vtabId = cam.id;
+    btn.draggable = true;
+
+    const protoTag =
+      cam.protocol === 'webcam'
+        ? 'WEBCAM'
+        : cam.protocol === 'rtsp'
+          ? 'RTSP'
+          : cam.deviceId || 'V380';
+    const subParts = [protoTag];
+    if (isMin) subParts.push('Minimized');
+    else if (st.state === 'streaming') subParts.push(st.width && st.height ? `${st.width}×${st.height}` : 'LIVE');
+    else subParts.push(st.state || 'Idle');
+
+    btn.innerHTML = `
+      <span class="vtab-dot ${cam.protocol === 'webcam' && st.state === 'streaming' ? 'webcam' : st.state || 'stopped'}"></span>
+      <span class="vtab-meta">
+        <span class="vtab-name">${escapeHtml(cam.name)}</span>
+        <span class="vtab-sub">${escapeHtml(subParts.join(' · '))}</span>
+      </span>
+      <span class="vtab-indicators">
+        <span data-vtab-sound class="${hasSound ? '' : 'hidden'}" title="Active sound">🔊</span>
+        <span data-vtab-motion class="${hasMotion ? '' : 'hidden'}" title="Motion detected">🔴</span>
+        ${isMin ? '<span class="vtab-restore-tag" title="Restore to grid">▢</span>' : ''}
+      </span>
+    `;
+
+    btn.addEventListener('click', () => {
+      // Windows taskbar feel: restore if minimized, otherwise simply focus the camera in the grid (blue border)
+      if (state.minimizedCams.has(cam.id)) {
+        setCameraMinimized(cam.id, false);
+      }
+      selectCamera(cam.id);
+      const targetCard = els.grid.querySelector(`[data-cam-id="${cam.id}"]`);
+      if (targetCard) {
+        targetCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    });
+
+    // Drag-and-drop reorder directly inside Vertical Tabs sidebar too
+    btn.addEventListener('dragstart', (e) => {
+      state.draggedCamId = cam.id;
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', cam.id);
+    });
+    btn.addEventListener('dragover', (e) => {
+      if (!state.draggedCamId || state.draggedCamId === cam.id) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      btn.classList.add('drag-over');
+    });
+    btn.addEventListener('dragleave', () => btn.classList.remove('drag-over'));
+    btn.addEventListener('drop', (e) => {
+      e.preventDefault();
+      btn.classList.remove('drag-over');
+      const fromId = state.draggedCamId || e.dataTransfer.getData('text/plain');
+      if (fromId && fromId !== cam.id) {
+        reorderCamerasClient(fromId, cam.id);
+      }
+      state.draggedCamId = null;
+    });
+    btn.addEventListener('dragend', () => {
+      state.draggedCamId = null;
+      for (const el of els.vtabsList.querySelectorAll('.drag-over')) el.classList.remove('drag-over');
+    });
+
+    els.vtabsList.appendChild(btn);
+  }
+}
+
+async function reorderCamerasClient(fromId, toId) {
+  const ids = Array.from(state.cameras.keys());
+  const fromIdx = ids.indexOf(fromId);
+  const toIdx = ids.indexOf(toId);
+  if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
+
+  ids.splice(fromIdx, 1);
+  ids.splice(toIdx, 0, fromId);
+
+  // Optimistic reorder in memory and DOM without interrupting live streams
+  const reorderedMap = new Map();
+  for (const id of ids) {
+    reorderedMap.set(id, state.cameras.get(id));
+    const card = els.grid.querySelector(`[data-cam-id="${id}"]`);
+    if (card) els.grid.appendChild(card);
+  }
+  state.cameras = reorderedMap;
+  renderVerticalTabs();
+
+  try {
+    await api('/api/cameras/reorder', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
+  } catch {
+    // ignore; next WS broadcast will reconcile
+  }
+}
+
 // --- Rendering Cameras ---
 
 function syncCameras(cameraList) {
@@ -966,9 +4087,14 @@ function syncCameras(cameraList) {
     }
   }
 
+  const orderedMap = new Map();
   for (const cam of cameraList) {
     const prev = state.cameras.get(cam.id);
-    state.cameras.set(cam.id, cam);
+    // Preserve local webcam runtime status when server broadcasts list updates
+    if (prev && prev.protocol === 'webcam' && cam.protocol === 'webcam' && prev.status) {
+      cam.status = { ...prev.status, micEnabled: Boolean(cam.micEnabled) };
+    }
+    orderedMap.set(cam.id, cam);
     if (!prev) {
       createCameraCard(cam);
     } else if (
@@ -977,11 +4103,13 @@ function syncCameras(cameraList) {
       prev.protocol !== cam.protocol ||
       prev.deviceId !== cam.deviceId ||
       prev.ip !== cam.ip ||
-      prev.quality !== cam.quality
+      prev.quality !== cam.quality ||
+      prev.webcamDeviceId !== cam.webcamDeviceId ||
+      prev.webcamResolution !== cam.webcamResolution
     ) {
       destroyCameraCard(cam.id);
       createCameraCard(cam);
-      if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      if (cam.protocol !== 'webcam' && state.ws && state.ws.readyState === WebSocket.OPEN) {
         state.ws.send(JSON.stringify({ type: 'prime', cameraId: cam.id }));
       }
     } else {
@@ -990,12 +4118,25 @@ function syncCameras(cameraList) {
     }
   }
 
+  state.cameras = orderedMap;
+
+  // Ensure DOM card order matches server camera order without destroying video elements
+  for (const id of state.cameras.keys()) {
+    const card = els.grid.querySelector(`[data-cam-id="${id}"]`);
+    if (card) els.grid.appendChild(card);
+  }
+
   els.emptyState.classList.toggle('hidden', state.cameras.size > 0);
-  if (!state.selectedCameraId || !state.cameras.has(state.selectedCameraId)) {
-    const firstV380 = Array.from(state.cameras.values()).find((c) => c.protocol && c.protocol.startsWith('v380'));
-    selectCamera(firstV380 ? firstV380.id : null);
+  if (!state.selectedCameraId || !state.cameras.has(state.selectedCameraId) || state.minimizedCams.has(state.selectedCameraId)) {
+    const visibleCams = Array.from(state.cameras.values()).filter((c) => !state.minimizedCams.has(c.id));
+    const firstV380 = visibleCams.find((c) => c.protocol && c.protocol.startsWith('v380'));
+    const firstAny = visibleCams[0];
+    selectCamera(firstV380 ? firstV380.id : firstAny ? firstAny.id : null);
   }
   updateSummary();
+  renderVerticalTabs();
+  applyGridLayoutClass();
+  updateMinimizedUi();
   sendSubscriptions();
 }
 
@@ -1014,15 +4155,27 @@ function destroyCameraCard(id) {
     player.destroy();
     state.players.delete(id);
   }
+  const webcamPlayer = state.webcamPlayers.get(id);
+  if (webcamPlayer) {
+    webcamPlayer.destroy();
+    state.webcamPlayers.delete(id);
+  }
   const audioPlayer = state.audioPlayers.get(id);
   if (audioPlayer) {
     audioPlayer.destroy();
     state.audioPlayers.delete(id);
   }
+  state.soundActivity.delete(id);
+  updateGlobalSoundBanner();
   const detector = state.motionDetectors.get(id);
   if (detector) {
     detector.destroy();
     state.motionDetectors.delete(id);
+  }
+  const amplifier = state.motionAmplifiers.get(id);
+  if (amplifier) {
+    amplifier.destroy();
+    state.motionAmplifiers.delete(id);
   }
   const blobUrl = state.blobUrls.get(id);
   if (blobUrl) {
@@ -1043,12 +4196,16 @@ function escapeHtml(str) {
 
 function createCameraCard(cam) {
   const isV380 = cam.protocol && cam.protocol.startsWith('v380');
-  const isMjpeg = (cam.renderMode || 'mse') === 'mjpeg';
+  const isWebcam = cam.protocol === 'webcam';
+  const hasMic = isV380 || isWebcam;
+  const isMjpeg = !isWebcam && (cam.renderMode || 'mse') === 'mjpeg';
+  const isMinimized = state.minimizedCams.has(cam.id);
   const zs = getZoomState(cam.id);
   const zoom = zs.scale;
-  const vol = state.volumes.get(cam.id) ?? 80;
+  const vol = state.volumes.get(cam.id) ?? (isWebcam ? 0 : 80);
   const imgPref = getImagePref(cam.id);
   const motPref = getMotionPref(cam.id);
+  const ampPref = getAmpPref(cam.id);
   const micOn = Boolean(cam.micEnabled);
   const overlayVisible = isV380 && !state.ptzOverlayHidden.has(cam.id);
   const panelOpen = state.openControls.has(cam.id);
@@ -1057,25 +4214,38 @@ function createCameraCard(cam) {
 
   const subtitle = isV380
     ? `ID: ${cam.deviceId}${cam.ip ? ` · ${cam.ip}` : ''} · ${cam.protocol.toUpperCase()}`
-    : `${cam.rtspUrl || cam.ip} · RTSP`;
+    : isWebcam
+      ? `${cam.webcamLabel || 'Default System Camera'} · WEBCAM (${(cam.webcamResolution || '720p').toUpperCase()})`
+      : `${cam.rtspUrl || cam.ip} · RTSP`;
 
   const filterButtonsHtml = COLOR_FILTERS.map(
     (f) => `<button class="chip-btn ${imgPref.filter === f.id ? 'active' : ''}" data-filter="${f.id}">${f.label}</button>`
   ).join('');
 
   const card = document.createElement('article');
-  card.className = `cam-card ${state.selectedCameraId === cam.id ? 'selected' : ''}`;
+  card.className = `cam-card ${state.selectedCameraId === cam.id ? 'selected' : ''} ${isMinimized ? 'minimized' : ''}`;
   card.dataset.camId = cam.id;
+  card.draggable = true;
 
   card.innerHTML = `
-    <div class="cam-header">
-      <div class="cam-title-wrap">
-        <div class="cam-name">${escapeHtml(cam.name)}</div>
-        <div class="cam-sub">${escapeHtml(subtitle)}</div>
+    <div class="cam-header" title="Drag header to reorder camera · Double-click to minimize/restore">
+      <div class="cam-header-left">
+        <span class="cam-drag-handle" data-role="drag-handle" title="Drag to reorder camera">⋮⋮</span>
+        <div class="cam-title-wrap">
+          <div class="cam-name">${escapeHtml(cam.name)}</div>
+          <div class="cam-sub">${escapeHtml(subtitle)}</div>
+        </div>
       </div>
-      <div class="status-badge stopped" data-role="badge">
-        <span class="status-dot"></span>
-        <span data-role="badge-text">Idle</span>
+      <div class="cam-header-right">
+        <span class="header-sound-badge hidden" data-role="header-sound" title="Active sound detected on this camera">
+          <span class="eq-bars" data-role="header-eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span>SOUND</span>
+        </span>
+        <div class="status-badge stopped" data-role="badge">
+          <span class="status-dot"></span>
+          <span data-role="badge-text">Idle</span>
+        </div>
+        <button type="button" class="win-btn" data-action="toggle-minimize" title="${isMinimized ? 'Restore camera window' : 'Minimize camera window'}">${isMinimized ? '▢' : '─'}</button>
       </div>
     </div>
 
@@ -1085,18 +4255,31 @@ function createCameraCard(cam) {
           ? `<img class="cam-mjpeg" alt="${escapeHtml(cam.name)}" draggable="false" style="transform: scale(${zoom});" />`
           : `<video class="cam-video" autoplay muted playsinline draggable="false" style="transform: scale(${zoom});"></video>`
       }
+      <canvas class="amp-canvas ${ampPref.enabled ? '' : 'hidden'}" data-role="amp-canvas"></canvas>
       <canvas class="motion-canvas" data-role="motion-canvas"></canvas>
-      <div class="motion-pill hidden" data-role="motion-pill">● MOTION</div>
+      <div class="stage-alert-stack">
+        <div class="motion-pill hidden" data-role="motion-pill">● MOTION</div>
+        <div class="sound-pill hidden" data-role="sound-pill">
+          <span class="eq-bars" data-role="stage-eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span>🔊 SOUND</span>
+          <span data-role="sound-pill-lvl"></span>
+        </div>
+      </div>
       <div class="cam-toast" data-role="toast"></div>
       <div class="cam-overlay" data-role="overlay">
         <div class="overlay-msg" data-role="overlay-msg">Waiting for stream...</div>
         <div class="overlay-err hidden" data-role="overlay-err"></div>
       </div>
       <div class="cam-hud">
-        <span class="hud-tag" data-role="hud-info">${(cam.quality || 'hd').toUpperCase()}</span>
-        <span class="hud-tag" data-role="hud-mode">${isMjpeg ? 'MJPEG' : 'fMP4'}</span>
+        <span class="hud-tag" data-role="hud-info">${isWebcam ? (cam.webcamResolution || '720p').toUpperCase() : (cam.quality || 'hd').toUpperCase()}</span>
+        <span class="hud-tag" data-role="hud-mode">${isWebcam ? 'WEBCAM' : isMjpeg ? 'MJPEG' : 'fMP4'}</span>
         <span class="hud-tag hidden" data-role="hud-filter"></span>
-        <span class="hud-tag ${micOn ? '' : 'hidden'}" data-role="hud-mic">🎙 LIVE AUDIO</span>
+        <span class="hud-tag hud-amp ${ampPref.enabled ? '' : 'hidden'}" data-role="hud-amp">${ampPref.mode === 'vibration' ? `🔬 VIB ${ampPref.strength}×` : ampPref.mode === 'warp' ? `🌊 WARP ${ampPref.strength}×` : `✨ PHASE ${ampPref.strength}×`} ${ampPref.quality === 'sd' ? 'SD' : 'HD'}</span>
+        <span class="hud-tag hud-mic ${micOn ? '' : 'hidden'}" data-role="hud-mic">
+          <span>🎙</span>
+          <span class="eq-bars" data-role="hud-eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span>LIVE AUDIO</span>
+        </span>
       </div>
       ${
         isV380
@@ -1133,11 +4316,12 @@ function createCameraCard(cam) {
       <div class="toolbar-group">
         <button class="chip-btn" data-action="toggle-run">Stop</button>
         <button class="chip-btn" data-action="restart" title="Reconnect stream">Reconnect</button>
-        <button class="chip-btn" data-action="toggle-quality" title="Switch HD / SD">${(cam.quality || 'hd').toUpperCase()}</button>
-        <button class="chip-btn" data-action="toggle-mode" title="Switch fMP4 / MJPEG">${isMjpeg ? 'MJPEG' : 'fMP4'}</button>
+        ${!isWebcam ? `<button class="chip-btn" data-action="toggle-quality" title="Switch HD / SD">${(cam.quality || 'hd').toUpperCase()}</button>` : ''}
+        ${!isWebcam ? `<button class="chip-btn" data-action="toggle-mode" title="Switch fMP4 / MJPEG">${isMjpeg ? 'MJPEG' : 'fMP4'}</button>` : ''}
         <button class="chip-btn" data-action="snapshot" title="Download Snapshot">Snap</button>
-        ${isV380 ? `<button class="chip-btn ${micOn ? 'active-green' : ''}" data-action="toggle-mic" title="Enable / Disable Camera Microphone Audio">${micOn ? '🎙 Mic On' : '🔇 Mic'}</button>` : ''}
+        ${hasMic ? `<button class="chip-btn ${micOn ? 'active-green' : ''}" data-action="toggle-mic" title="Enable / Disable Camera Microphone Audio">${micOn ? '🎙 Mic On' : '🔇 Mic'}</button>` : ''}
         <button class="chip-btn ${motPref.enabled ? 'active-amber' : ''}" data-action="toggle-motion" title="Enable / Disable Real-Time Motion Detection">${motPref.enabled ? '👁 Motion On' : '👁 Motion'}</button>
+        <button class="chip-btn ${ampPref.enabled ? 'active-purple' : ''}" data-action="toggle-amp" title="Enable / Disable Motion Amplification">${ampPref.enabled ? `⚡ Amp ${ampPref.strength}×` : '⚡ Amplify'}</button>
       </div>
       <div class="toolbar-group">
         ${isV380 ? `<button class="chip-btn" data-action="cloud-playback" title="Browse V380 24h Cloud Playback Recordings">☁️ Cloud</button>` : ''}
@@ -1241,12 +4425,15 @@ function createCameraCard(cam) {
 
       <div class="ctrl-pane ${activeTab === 'motion' ? '' : 'hidden'}" data-pane="motion">
         ${
-          isV380
+          hasMic
             ? `
         <div class="section-card">
           <div class="section-card-head">
-            <span>Camera Microphone (Live 8 kHz Audio)</span>
-            <button class="chip-btn ${micOn ? 'active-green' : ''}" data-role="mic-toggle-btn" data-action="toggle-mic">${micOn ? 'Disable Camera Mic' : 'Enable Camera Mic'}</button>
+            <span>${isWebcam ? 'Webcam Microphone (Local Audio Monitor)' : 'Camera Microphone (Live 8 kHz Audio)'}</span>
+            <div style="display:flex;gap:5px">
+              <button class="chip-btn" data-action="solo-mic" title="Listen only to this camera (mutes all other cameras)">🎧 Solo Mic</button>
+              <button class="chip-btn ${micOn ? 'active-green' : ''}" data-role="mic-toggle-btn" data-action="toggle-mic">${micOn ? 'Disable Camera Mic' : 'Enable Camera Mic'}</button>
+            </div>
           </div>
           <div class="slider-item">
             <div class="slider-head">
@@ -1277,7 +4464,9 @@ function createCameraCard(cam) {
             <input type="range" min="10" max="100" step="5" value="${motPref.sensitivity}" data-slider="sensitivity" />
           </div>
           <div class="ptz-row">
-            <button class="chip-btn ${motPref.showBoxes ? 'active' : ''}" data-motion-opt="showBoxes">Motion Boxes</button>
+            <button class="chip-btn hidden" data-motion-opt="showBoxes">Motion Boxes</button>
+            <button class="chip-btn ${motPref.showFlow ? 'active' : ''}" data-motion-opt="showFlow" title="Lucas-Kanade pixel-grid optical flow dots &amp; local direction arrows">Flow Grid</button>
+            <button class="chip-btn hidden" data-motion-opt="showVector">Trail &amp; Arrow</button>
             <button class="chip-btn ${motPref.beep ? 'active' : ''}" data-motion-opt="beep">Alert Beep</button>
             <button class="chip-btn ${motPref.autoSnapshot ? 'active' : ''}" data-motion-opt="autoSnapshot">Auto-Save Snapshot</button>
             <button class="chip-btn" data-action="open-motion-log">View Events</button>
@@ -1287,6 +4476,64 @@ function createCameraCard(cam) {
             <strong data-role="motion-score">0.0%</strong>
           </div>
           <div class="meter-bar"><div class="meter-fill motion" data-role="motion-meter"></div></div>
+        </div>
+
+        <div class="section-card">
+          <div class="section-card-head">
+            <span>Motion Amplification</span>
+            <div class="amp-head-actions">
+              <div class="amp-res-toggle" role="group" aria-label="Amplification resolution" title="SD = Fast CPU (252p) · HD = Sharp Native Resolution (WebGL GPU)">
+                <button type="button" class="amp-res-btn ${ampPref.quality === 'sd' ? 'active' : ''}" data-amp-quality="sd">SD</button>
+                <button type="button" class="amp-res-btn ${ampPref.quality !== 'sd' ? 'active' : ''}" data-amp-quality="hd">HD</button>
+              </div>
+              <button class="chip-btn" data-action="reset-amp">Reset</button>
+              <button class="chip-btn ${ampPref.enabled ? 'active-purple' : ''}" data-role="amp-toggle-btn" data-action="toggle-amp">${ampPref.enabled ? 'Disable Amplify' : 'Enable Amplify'}</button>
+            </div>
+          </div>
+          <div class="ptz-row">
+            <button class="chip-btn ${ampPref.mode === 'phase' ? 'active-purple' : ''}" data-amp-mode="phase" title="MIT Riesz Pyramid Phase-Based Magnification (Fourier shift theorem — shifts spatial phase only)">✨ Phase-Based (Riesz)</button>
+            <button class="chip-btn ${ampPref.mode === 'warp' ? 'active-purple' : ''}" data-amp-mode="warp" title="Sub-pixel displacement field + bilinear pixel warp">🌊 Motion Warp</button>
+            <button class="chip-btn ${ampPref.mode === 'vibration' ? 'active-purple' : ''}" data-amp-mode="vibration" title="Highlight micro-vibrations as a glowing displacement heat overlay">🔬 Vibration Map</button>
+            <button class="chip-btn ${ampPref.vibDimBg !== false ? 'active' : ''} ${ampPref.mode === 'vibration' ? '' : 'hidden'}" data-action="toggle-vib-dim" title="Toggle dark dimmed background in Vibration Map mode">🌑 Dark Overlay</button>
+          </div>
+          <div class="sliders-grid">
+            <div class="slider-item">
+              <div class="slider-head">
+                <span>Amplification Strength</span>
+                <strong data-val="ampStrength">${ampPref.strength}×</strong>
+              </div>
+              <input type="range" min="1" max="50" step="1" value="${ampPref.strength}" data-slider="ampStrength" />
+            </div>
+            <div class="slider-item">
+              <div class="slider-head">
+                <span>Frequency Speed</span>
+                <strong data-val="ampSpeed">${formatAmpSpeedLabel(ampPref.speed)}</strong>
+              </div>
+              <input type="range" min="10" max="95" step="5" value="${ampPref.speed}" data-slider="ampSpeed" />
+            </div>
+            <div class="slider-item">
+              <div class="slider-head">
+                <span>Noise Gate</span>
+                <strong data-val="ampNoiseGate">${ampPref.noiseGate}</strong>
+              </div>
+              <input type="range" min="0" max="25" step="1" value="${ampPref.noiseGate}" data-slider="ampNoiseGate" />
+            </div>
+            <div class="slider-item">
+              <div class="slider-head">
+                <span>Spatial Smooth</span>
+                <strong data-val="ampSmooth">${formatAmpSmoothLabel(ampPref.smooth)}</strong>
+              </div>
+              <input type="range" min="0" max="2" step="1" value="${ampPref.smooth}" data-slider="ampSmooth" />
+            </div>
+          </div>
+          <div class="amp-calib-row">
+            <span class="amp-calib-readout">Peak ΔX: <strong data-role="amp-disp">0.00 px · 0 µm</strong></span>
+            <div class="amp-calib-inputs" title="ΔX_real = Δx_pixel · (p · D / f)">
+              <label>p <input type="number" step="0.1" min="0.5" max="20" value="${ampPref.pitchUm}" data-amp-calib="pitchUm" /> µm</label>
+              <label>D <input type="number" step="0.1" min="0.1" max="200" value="${ampPref.distanceM}" data-amp-calib="distanceM" /> m</label>
+              <label>f <input type="number" step="0.1" min="1" max="100" value="${ampPref.focalMm}" data-amp-calib="focalMm" /> mm</label>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -1339,7 +4586,26 @@ function createCameraCard(cam) {
 
   els.grid.appendChild(card);
 
-  if (!isMjpeg) {
+  if (isWebcam) {
+    const videoEl = card.querySelector('.cam-video');
+    const wp = new WebcamPlayer(
+      cam,
+      videoEl,
+      (status) => {
+        const cur = state.cameras.get(cam.id);
+        if (cur) {
+          cur.status = status;
+          updateCardStatus(cur);
+          updateSummary();
+        }
+      },
+      (info) => updateCameraSoundUi(cam.id, info)
+    );
+    state.webcamPlayers.set(cam.id, wp);
+    if (cam.autoStart !== false) {
+      wp.start();
+    }
+  } else if (!isMjpeg) {
     const videoEl = card.querySelector('.cam-video');
     const player = new MsePlayer(cam.id, videoEl, async () => {
       try {
@@ -1355,15 +4621,28 @@ function createCameraCard(cam) {
   }
 
   if (isV380) {
-    const audioPlayer = new AlawAudioPlayer(cam.id, (lvl) => {
-      const meter = card.querySelector('[data-role="audio-meter"]');
-      const txt = card.querySelector('[data-role="audio-level-text"]');
-      if (meter) meter.style.width = `${lvl}%`;
-      if (txt) txt.textContent = `${lvl}%`;
+    const audioPlayer = new AlawAudioPlayer(cam.id, (info) => {
+      updateCameraSoundUi(cam.id, info);
     });
     state.audioPlayers.set(cam.id, audioPlayer);
     if (micOn) audioPlayer.enable();
   }
+  updateGlobalSoundBanner();
+
+  const ampCanvas = card.querySelector('[data-role="amp-canvas"]');
+  const amplifier = new MotionAmplifier(
+    cam.id,
+    () => card.querySelector('.cam-video, .cam-mjpeg'),
+    ampCanvas,
+    ampPref,
+    {
+      onMetrics: ({ peakSensorPx }) => {
+        const el = card.querySelector('[data-role="amp-disp"]');
+        if (el) el.textContent = formatPhysicalDisplacement(peakSensorPx, getAmpPref(cam.id));
+      },
+    }
+  );
+  state.motionAmplifiers.set(cam.id, amplifier);
 
   const motionCanvas = card.querySelector('[data-role="motion-canvas"]');
   const detector = new MotionDetector(
@@ -1413,7 +4692,7 @@ function applyVideoZoomTransform(cameraId) {
     stage.classList.toggle('can-pan', zs.scale > 1);
   }
   const cssTransform = `translate3d(${zs.tx.toFixed(1)}px, ${zs.ty.toFixed(1)}px, 0) scale(${zs.scale.toFixed(3)})`;
-  for (const el of card.querySelectorAll('.cam-video, .cam-mjpeg, .motion-canvas')) {
+  for (const el of card.querySelectorAll('.cam-video, .cam-mjpeg, .amp-canvas, .motion-canvas')) {
     el.style.transform = cssTransform;
   }
   const label = card.querySelector('[data-role="zoom-val"]');
@@ -1452,10 +4731,11 @@ function zoomVideoAt(cameraId, nextScale, clientX = null, clientY = null, silent
 }
 
 function selectCamera(cameraId) {
-  state.selectedCameraId = cameraId;
+  state.selectedCameraId = cameraId && !state.minimizedCams.has(cameraId) ? cameraId : null;
   for (const el of els.grid.querySelectorAll('.cam-card')) {
-    el.classList.toggle('selected', el.dataset.camId === cameraId);
+    el.classList.toggle('selected', el.dataset.camId === state.selectedCameraId);
   }
+  syncVerticalTabSelection();
 }
 
 function showCardToast(cameraId, text, durationMs = 1500) {
@@ -1534,6 +4814,62 @@ function updateSlidersUi(card, cameraId) {
 function wireCardEvents(card, cameraId) {
   card.addEventListener('pointerdown', () => {
     selectCamera(cameraId);
+  });
+
+  // Header drag-and-drop card reordering (guarded so dragging on .cam-stage still pans zoomed video!)
+  let allowCardDrag = false;
+  const header = card.querySelector('.cam-header');
+  if (header) {
+    header.addEventListener('pointerdown', (e) => {
+      allowCardDrag = !e.target.closest('button, a, input, select');
+    });
+    header.addEventListener('pointerup', () => { allowCardDrag = false; });
+    header.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button, a, input')) return;
+      setCameraMinimized(cameraId, !state.minimizedCams.has(cameraId));
+    });
+  }
+
+  card.addEventListener('dragstart', (e) => {
+    if (!allowCardDrag) {
+      e.preventDefault();
+      return;
+    }
+    state.draggedCamId = cameraId;
+    card.classList.add('dragging-card');
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', cameraId);
+  });
+
+  card.addEventListener('dragover', (e) => {
+    if (!state.draggedCamId || state.draggedCamId === cameraId) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    card.classList.add('drag-over');
+  });
+
+  card.addEventListener('dragleave', (e) => {
+    if (!card.contains(e.relatedTarget)) {
+      card.classList.remove('drag-over');
+    }
+  });
+
+  card.addEventListener('drop', (e) => {
+    e.preventDefault();
+    card.classList.remove('drag-over');
+    const fromId = state.draggedCamId || e.dataTransfer.getData('text/plain');
+    if (fromId && fromId !== cameraId) {
+      reorderCamerasClient(fromId, cameraId);
+    }
+    state.draggedCamId = null;
+    allowCardDrag = false;
+  });
+
+  card.addEventListener('dragend', () => {
+    allowCardDrag = false;
+    state.draggedCamId = null;
+    card.classList.remove('dragging-card');
+    for (const el of els.grid.querySelectorAll('.drag-over')) el.classList.remove('drag-over');
   });
 
   // Live video digital Zoom & Pan on .cam-stage (works in grid and Fullscreen!)
@@ -1644,8 +4980,15 @@ function wireCardEvents(card, cameraId) {
     stage.addEventListener('pointercancel', endPan);
   }
 
-  // Live sliders (Exposure, Brightness, Saturation, Contrast, Volume, Motion Sensitivity)
+  // Live sliders (Exposure, Brightness, Saturation, Contrast, Volume, Motion Sensitivity, Amp & Calibration)
   card.addEventListener('input', (e) => {
+    const calib = e.target.closest('[data-amp-calib]');
+    if (calib) {
+      const k = calib.dataset.ampCalib;
+      const v = Number(calib.value);
+      if (v > 0) setAmpPref(cameraId, { [k]: v });
+      return;
+    }
     const slider = e.target.closest('[data-slider]');
     if (!slider) return;
     const key = slider.dataset.slider;
@@ -1662,9 +5005,23 @@ function wireCardEvents(card, cameraId) {
       if (label) label.textContent = `${val}%`;
       const ap = state.audioPlayers.get(cameraId);
       if (ap) ap.setVolume(val);
+      const wp = state.webcamPlayers.get(cameraId);
+      if (wp) wp.setVolume(val);
     } else if (key === 'sensitivity') {
       setMotionPref(cameraId, { sensitivity: val });
       if (label) label.textContent = `${val}%`;
+    } else if (key === 'ampStrength') {
+      setAmpPref(cameraId, { strength: val });
+      if (label) label.textContent = `${val}×`;
+    } else if (key === 'ampSpeed') {
+      setAmpPref(cameraId, { speed: val });
+      if (label) label.textContent = formatAmpSpeedLabel(val);
+    } else if (key === 'ampNoiseGate') {
+      setAmpPref(cameraId, { noiseGate: val });
+      if (label) label.textContent = String(val);
+    } else if (key === 'ampSmooth') {
+      setAmpPref(cameraId, { smooth: val });
+      if (label) label.textContent = formatAmpSmoothLabel(val);
     }
   });
 
@@ -1694,7 +5051,36 @@ function wireCardEvents(card, cameraId) {
       return;
     }
 
-    // Motion sub-options (boxes / beep / autoSnapshot)
+    // Motion Amplification quality switch (SD CPU 252p vs HD WebGL Full-HD GPU)
+    const ampQualityBtn = e.target.closest('[data-amp-quality]');
+    if (ampQualityBtn) {
+      const quality = normalizeAmpQuality(ampQualityBtn.dataset.ampQuality);
+      setAmpPref(cameraId, { quality });
+      showCardToast(cameraId, quality === 'hd' ? '✨ Amplify Quality: HD (WebGL GPU)' : '⚡ Amplify Quality: SD (Fast CPU)');
+      return;
+    }
+
+    // Motion Amplification mode switch (Phase-Based Riesz / Motion Warp / Vibration Map)
+    const ampModeBtn = e.target.closest('[data-amp-mode]');
+    if (ampModeBtn) {
+      const mode = normalizeAmpMode(ampModeBtn.dataset.ampMode);
+      setAmpPref(cameraId, { mode, enabled: true });
+      for (const b of card.querySelectorAll('[data-amp-mode]')) {
+        b.classList.toggle('active-purple', b.dataset.ampMode === mode);
+      }
+      const dimBtn = card.querySelector('[data-action="toggle-vib-dim"]');
+      if (dimBtn) dimBtn.classList.toggle('hidden', mode !== 'vibration');
+      const lbl =
+        mode === 'vibration'
+          ? '🔬 Vibration Map Active'
+          : mode === 'warp'
+            ? '🌊 Motion Warp Active'
+            : '✨ Phase-Based (Riesz) Active';
+      showCardToast(cameraId, lbl);
+      return;
+    }
+
+    // Motion sub-options (boxes / flow / vector / beep / autoSnapshot)
     const motOptBtn = e.target.closest('[data-motion-opt]');
     if (motOptBtn) {
       const opt = motOptBtn.dataset.motionOpt;
@@ -1740,11 +5126,26 @@ function wireCardEvents(card, cameraId) {
       const cam = state.cameras.get(cameraId);
       if (!cam) return;
 
-      if (action === 'toggle-run') {
-        const isStopped = !cam.status || cam.status.state === 'stopped' || cam.status.state === 'error';
-        await api(`/api/cameras/${cameraId}/${isStopped ? 'start' : 'stop'}`, { method: 'POST' });
+      if (action === 'toggle-minimize') {
+        setCameraMinimized(cameraId, !state.minimizedCams.has(cameraId));
+      } else if (action === 'toggle-run') {
+        if (cam.protocol === 'webcam') {
+          const wp = state.webcamPlayers.get(cameraId);
+          if (wp) {
+            if (wp.running) wp.stop();
+            else wp.start();
+          }
+        } else {
+          const isStopped = !cam.status || cam.status.state === 'stopped' || cam.status.state === 'error';
+          await api(`/api/cameras/${cameraId}/${isStopped ? 'start' : 'stop'}`, { method: 'POST' });
+        }
       } else if (action === 'restart') {
-        await api(`/api/cameras/${cameraId}/restart`, { method: 'POST' });
+        if (cam.protocol === 'webcam') {
+          const wp = state.webcamPlayers.get(cameraId);
+          if (wp) wp.start();
+        } else {
+          await api(`/api/cameras/${cameraId}/restart`, { method: 'POST' });
+        }
       } else if (action === 'toggle-quality') {
         const nextQuality = cam.quality === 'sd' ? 'hd' : 'sd';
         await api(`/api/cameras/${cameraId}`, {
@@ -1758,17 +5159,41 @@ function wireCardEvents(card, cameraId) {
           body: JSON.stringify({ renderMode: nextMode }),
         });
       } else if (action === 'snapshot') {
-        const link = document.createElement('a');
-        link.href = `/api/cameras/${cameraId}/snapshot.jpg?t=${Date.now()}`;
-        link.download = `${(cam.name || cameraId).replace(/[^a-z0-9_-]/gi, '_')}.jpg`;
-        link.click();
-        showCardToast(cameraId, 'Snapshot saved');
+        if (cam.protocol === 'webcam') {
+          const vid = card.querySelector('.cam-video');
+          if (vid && vid.videoWidth > 0) {
+            const c = document.createElement('canvas');
+            c.width = vid.videoWidth;
+            c.height = vid.videoHeight;
+            c.getContext('2d').drawImage(vid, 0, 0, c.width, c.height);
+            const link = document.createElement('a');
+            link.href = c.toDataURL('image/jpeg', 0.92);
+            link.download = `${(cam.name || cameraId).replace(/[^a-z0-9_-]/gi, '_')}.jpg`;
+            link.click();
+            showCardToast(cameraId, 'Webcam snapshot saved');
+          } else {
+            showCardToast(cameraId, 'Webcam not ready yet');
+          }
+        } else {
+          const link = document.createElement('a');
+          link.href = `/api/cameras/${cameraId}/snapshot.jpg?t=${Date.now()}`;
+          link.download = `${(cam.name || cameraId).replace(/[^a-z0-9_-]/gi, '_')}.jpg`;
+          link.click();
+          showCardToast(cameraId, 'Snapshot saved');
+        }
       } else if (action === 'toggle-mic') {
         const nextEnabled = !cam.micEnabled;
         cam.micEnabled = nextEnabled;
         // Unlock AudioContext immediately inside click gesture
         syncMicAudioState(cameraId, nextEnabled);
-        showCardToast(cameraId, nextEnabled ? '🎙 Camera Mic Enabled' : '🔇 Camera Mic Muted');
+        showCardToast(
+          cameraId,
+          nextEnabled
+            ? cam.protocol === 'webcam'
+              ? '🎙 Webcam Mic Monitoring Active'
+              : '🎙 Camera Mic Enabled'
+            : '🔇 Camera Mic Muted'
+        );
         try {
           await api(`/api/cameras/${cameraId}/mic`, {
             method: 'POST',
@@ -1777,6 +5202,25 @@ function wireCardEvents(card, cameraId) {
         } catch (err) {
           showCardToast(cameraId, err.message);
         }
+      } else if (action === 'solo-mic') {
+        // Enable this camera's mic and mute every other mic-capable camera so user can isolate the sound source
+        const ops = [];
+        for (const other of state.cameras.values()) {
+          if (!other.protocol || (!other.protocol.startsWith('v380') && other.protocol !== 'webcam')) continue;
+          const want = other.id === cameraId;
+          if (Boolean(other.micEnabled) !== want) {
+            other.micEnabled = want;
+            syncMicAudioState(other.id, want);
+            ops.push(
+              api(`/api/cameras/${other.id}/mic`, {
+                method: 'POST',
+                body: JSON.stringify({ enabled: want }),
+              }).catch(() => {})
+            );
+          }
+        }
+        showCardToast(cameraId, `🎧 Solo Mic: ${cam.name}`);
+        await Promise.all(ops);
       } else if (action === 'toggle-motion') {
         const cur = getMotionPref(cameraId);
         const nextEnabled = !cur.enabled;
@@ -1792,6 +5236,44 @@ function wireCardEvents(card, cameraId) {
           paneBtn.textContent = nextEnabled ? 'Disable Motion' : 'Enable Motion';
         }
         showCardToast(cameraId, nextEnabled ? '👁 Motion Detection Active' : 'Motion Detection Off');
+      } else if (action === 'toggle-amp') {
+        const cur = getAmpPref(cameraId);
+        const nextEnabled = !cur.enabled;
+        setAmpPref(cameraId, { enabled: nextEnabled });
+        showCardToast(cameraId, nextEnabled ? `⚡ Motion Amplification ${cur.strength}× Active` : 'Motion Amplification Off');
+      } else if (action === 'toggle-vib-dim') {
+        const cur = getAmpPref(cameraId);
+        const nextDim = cur.vibDimBg === false;
+        setAmpPref(cameraId, { vibDimBg: nextDim });
+        actionBtn.classList.toggle('active', nextDim);
+        showCardToast(cameraId, nextDim ? '🌑 Vibration Dark Overlay: On' : '☀️ Vibration Dark Overlay: Off');
+      } else if (action === 'reset-amp') {
+        const cur = getAmpPref(cameraId);
+        setAmpPref(cameraId, { ...DEFAULT_AMP_PREF, enabled: cur.enabled });
+        const p = getAmpPref(cameraId);
+        const setSliderVal = (sKey, v, txt) => {
+          const inp = card.querySelector(`[data-slider="${sKey}"]`);
+          const lbl = card.querySelector(`[data-val="${sKey}"]`);
+          if (inp) inp.value = String(v);
+          if (lbl) lbl.textContent = txt;
+        };
+        setSliderVal('ampStrength', p.strength, `${p.strength}×`);
+        setSliderVal('ampSpeed', p.speed, formatAmpSpeedLabel(p.speed));
+        setSliderVal('ampNoiseGate', p.noiseGate, String(p.noiseGate));
+        setSliderVal('ampSmooth', p.smooth, formatAmpSmoothLabel(p.smooth));
+        for (const ck of ['pitchUm', 'distanceM', 'focalMm']) {
+          const inp = card.querySelector(`[data-amp-calib="${ck}"]`);
+          if (inp) inp.value = String(p[ck]);
+        }
+        for (const b of card.querySelectorAll('[data-amp-mode]')) {
+          b.classList.toggle('active-purple', b.dataset.ampMode === p.mode);
+        }
+        const dimBtn = card.querySelector('[data-action="toggle-vib-dim"]');
+        if (dimBtn) {
+          dimBtn.classList.toggle('active', p.vibDimBg !== false);
+          dimBtn.classList.toggle('hidden', p.mode !== 'vibration');
+        }
+        showCardToast(cameraId, 'Motion Amplification reset');
       } else if (action === 'quick-grayscale') {
         const cur = getImagePref(cameraId);
         const nextFilter = cur.filter === 'grayscale' ? 'normal' : 'grayscale';
@@ -1960,7 +5442,8 @@ function updateCardStatus(cam) {
   const hudInfo = card.querySelector('[data-role="hud-info"]');
   const runBtn = card.querySelector('[data-action="toggle-run"]');
 
-  badge.className = `status-badge ${st.state || 'stopped'}`;
+  const badgeClass = cam.protocol === 'webcam' && st.state === 'streaming' ? 'webcam' : st.state || 'stopped';
+  badge.className = `status-badge ${badgeClass}`;
   badgeText.textContent = st.state === 'streaming' ? 'LIVE' : st.state || 'Idle';
 
   const isLive = st.state === 'streaming';
@@ -1978,11 +5461,27 @@ function updateCardStatus(cam) {
   if (st.source) parts.push(st.source.toUpperCase());
   if (st.width && st.height) parts.push(`${st.width}×${st.height}`);
   if (st.fps > 0) parts.push(`${st.fps} fps`);
-  if (parts.length === 0) parts.push((cam.quality || 'hd').toUpperCase());
+  if (parts.length === 0) parts.push(cam.protocol === 'webcam' ? (cam.webcamResolution || '720p').toUpperCase() : (cam.quality || 'hd').toUpperCase());
   hudInfo.textContent = parts.join(' · ');
 
   if (runBtn) {
     runBtn.textContent = st.state === 'stopped' || st.state === 'error' ? 'Start' : 'Stop';
+  }
+
+  // Sync status dot in Vertical Tabs sidebar if enabled
+  if (state.vtabsEnabled) {
+    const vtab = els.vtabsList && els.vtabsList.querySelector(`[data-vtab-id="${cam.id}"]`);
+    if (vtab) {
+      const dot = vtab.querySelector('.vtab-dot');
+      if (dot) dot.className = `vtab-dot ${badgeClass}`;
+      const sub = vtab.querySelector('.vtab-sub');
+      if (sub) {
+        const protoTag = cam.protocol === 'webcam' ? 'WEBCAM' : cam.protocol === 'rtsp' ? 'RTSP' : cam.deviceId || 'V380';
+        const isMin = state.minimizedCams.has(cam.id);
+        const right = isMin ? 'Minimized' : isLive ? (st.width && st.height ? `${st.width}×${st.height}` : 'LIVE') : st.state || 'Idle';
+        sub.textContent = `${protoTag} · ${right}`;
+      }
+    }
   }
 }
 
@@ -2227,12 +5726,56 @@ els.lbStage.addEventListener('pointercancel', endLbPointer);
 
 // --- Add / Edit Camera Modal ---
 
+async function detectLocalWebcams(requestPermission = false, selectedDeviceId = '') {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+    els.webcamDetectMsg.textContent = 'Local webcam requires localhost or HTTPS in this browser.';
+    return;
+  }
+  try {
+    if (requestPermission && navigator.mediaDevices.getUserMedia) {
+      els.webcamDetectMsg.textContent = 'Requesting camera permission...';
+      const tmp = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      for (const t of tmp.getTracks()) t.stop();
+    }
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const cams = devices.filter((d) => d.kind === 'videoinput');
+    const prevVal = selectedDeviceId || els.camWebcamDevice.value;
+    els.camWebcamDevice.innerHTML = '<option value="">Default System Camera</option>';
+    cams.forEach((d, idx) => {
+      const opt = document.createElement('option');
+      opt.value = d.deviceId;
+      opt.textContent = d.label || `Webcam #${idx + 1}`;
+      els.camWebcamDevice.appendChild(opt);
+    });
+    if (prevVal && Array.from(els.camWebcamDevice.options).some((o) => o.value === prevVal)) {
+      els.camWebcamDevice.value = prevVal;
+    }
+    els.webcamDetectMsg.textContent =
+      cams.length > 0
+        ? `Detected ${cams.length} local camera(s).${cams.some((c) => !c.label) ? ' Click Detect to reveal names.' : ''}`
+        : 'No local webcams found — plug in a USB camera and click Detect.';
+  } catch (err) {
+    els.webcamDetectMsg.textContent = err && err.message ? err.message : 'Camera permission denied.';
+  }
+}
+
 function updateProtocolFields() {
   const proto = els.camProtocol.value;
   const isRtsp = proto === 'rtsp';
-  els.qrGroup.classList.toggle('hidden', isRtsp);
-  els.v380Fields.classList.toggle('hidden', isRtsp);
+  const isWebcam = proto === 'webcam';
+  const isV380 = !isRtsp && !isWebcam;
+
+  els.qrGroup.classList.toggle('hidden', !isV380);
+  els.v380Fields.classList.toggle('hidden', !isV380);
   els.rtspFields.classList.toggle('hidden', !isRtsp);
+  els.webcamFields.classList.toggle('hidden', !isWebcam);
+  els.authFields.classList.toggle('hidden', isWebcam);
+  els.streamOptionFields.classList.toggle('hidden', isWebcam);
+
+  if (isWebcam) {
+    detectLocalWebcams(false);
+    return;
+  }
 
   if (!els.editCameraId.value) {
     els.camPort.value = isRtsp ? '554' : '8800';
@@ -2263,6 +5806,7 @@ function openCameraModal(cam = null, prefill = null) {
     els.camDeviceId.value = cam.deviceId || '';
     els.camIp.value = cam.ip || '';
     els.camRtspUrl.value = cam.rtspUrl || '';
+    els.camWebcamRes.value = cam.webcamResolution || '720p';
     els.camUsername.value = cam.username || 'admin';
     els.camPassword.value = '';
     els.camPassword.placeholder = cam.hasPassword ? 'Leave blank to keep saved password' : 'Camera password';
@@ -2270,6 +5814,10 @@ function openCameraModal(cam = null, prefill = null) {
     els.camPort.value = cam.port || (cam.protocol === 'rtsp' ? 554 : 8800);
     els.camQuality.value = cam.quality || 'hd';
     els.camRenderMode.value = cam.renderMode || 'mse';
+    updateProtocolFields();
+    if (cam.protocol === 'webcam') {
+      detectLocalWebcams(false, cam.webcamDeviceId || '');
+    }
   } else {
     els.modalTitle.textContent = 'Add CCTV Camera';
     els.btnSaveCamera.textContent = 'Add & Stream';
@@ -2280,6 +5828,7 @@ function openCameraModal(cam = null, prefill = null) {
     els.camDeviceId.value = prefill?.deviceId || '';
     els.camIp.value = prefill?.ip || '';
     els.camRtspUrl.value = prefill?.rtspUrl || '';
+    els.camWebcamRes.value = '720p';
     els.camUsername.value = prefill?.username || 'admin';
     els.camPassword.value = '';
     els.camPassword.placeholder = 'Enter camera password';
@@ -2287,9 +5836,9 @@ function openCameraModal(cam = null, prefill = null) {
     els.camPort.value = prefill?.port || 8800;
     els.camQuality.value = 'hd';
     els.camRenderMode.value = 'mse';
+    updateProtocolFields();
   }
 
-  updateProtocolFields();
   els.cameraModal.classList.remove('hidden');
   (prefill?.deviceId ? els.camPassword : els.qrInput).focus();
 }
@@ -2369,6 +5918,8 @@ async function runLanDiscovery() {
 
 const cloudState = {
   open: false,
+  minimized: false,
+  maximized: false,
   config: null,
   deviceId: '',
   dates: [],
@@ -2612,6 +6163,9 @@ function playCloudClip(clip) {
 
   els.cloudClipTitle.textContent = `${clip.date} · ${clip.timeLabel} (${clip.recTypeLabel})`;
   els.cloudClipMeta.textContent = `Duration: ${clip.durationSec}s · Size: ${clip.sizeLabel || '—'} · Clip #${clip.id}`;
+  if (els.cloudMiniTitle) {
+    els.cloudMiniTitle.textContent = `☁️ ${clip.timeLabel} · ${clip.date}`;
+  }
   els.btnCloudDownload.href = downloadUrl;
   els.btnCloudDownload.download = `V380_${deviceId}_${label}.mp4`;
   els.btnCloudDownload.classList.remove('hidden');
@@ -2620,6 +6174,7 @@ function playCloudClip(clip) {
   setCloudVideoOverlay(true, `Fetching ${clip.timeLabel} (${clip.durationSec}s) from V380 Cloud...`, true);
 
   els.cloudVideo.pause();
+  resetCloudFxState();
   els.cloudVideo.src = playUrl;
   els.cloudVideo.playbackRate = cloudState.playbackRate;
   els.cloudVideo.load();
@@ -2720,11 +6275,20 @@ async function loadCloudDates(forceRefresh = false) {
 }
 
 async function openCloudModal(preferredDeviceId = '') {
+  const alreadyOpen = cloudState.open;
   cloudState.open = true;
+  cloudState.minimized = false;
+  els.cloudMiniBar.classList.add('hidden');
   els.cloudModal.classList.remove('hidden');
   setCloudError('');
   els.cloudPcapMsg.textContent = '';
   els.cloudConfigMsg.textContent = '';
+  syncCloudFxEngines();
+
+  // If already open (just minimized) and no new device requested, simply restore instantly!
+  if (alreadyOpen && (!preferredDeviceId || preferredDeviceId === cloudState.deviceId)) {
+    return;
+  }
 
   populateCloudDeviceSelect(preferredDeviceId);
 
@@ -2743,13 +6307,347 @@ async function openCloudModal(preferredDeviceId = '') {
   }
 }
 
+function minimizeCloudWindow() {
+  if (!cloudState.open) return;
+  cloudState.minimized = true;
+  els.cloudModal.classList.add('hidden');
+  els.cloudMiniBar.classList.remove('hidden');
+}
+
+function restoreCloudWindow() {
+  if (!cloudState.open) return;
+  cloudState.minimized = false;
+  els.cloudMiniBar.classList.add('hidden');
+  els.cloudModal.classList.remove('hidden');
+  syncCloudFxEngines();
+}
+
+function toggleMaximizeCloudWindow() {
+  cloudState.maximized = !cloudState.maximized;
+  els.cloudModal.classList.toggle('maximized', cloudState.maximized);
+  els.btnCloudMaximize.textContent = cloudState.maximized ? '❐' : '□';
+  els.btnCloudMaximize.title = cloudState.maximized ? 'Restore floating window size' : 'Maximize window';
+}
+
 function closeCloudModal() {
   if (!cloudState.open) return;
   cloudState.open = false;
+  cloudState.minimized = false;
   cloudState.playToken += 1;
   els.cloudVideo.pause();
+  if (cloudMotionDetector) cloudMotionDetector.stop();
+  if (cloudMotionAmplifier) cloudMotionAmplifier.stop();
   els.cloudModal.classList.add('hidden');
+  els.cloudMiniBar.classList.add('hidden');
 }
+
+// Drag Cloud Playback floating window via titlebar
+(() => {
+  const drag = { active: false, startX: 0, startY: 0, origLeft: 0, origTop: 0 };
+  const hdr = els.cloudWindowHeader;
+  if (!hdr) return;
+
+  hdr.addEventListener('dblclick', (e) => {
+    if (e.target.closest('button, input, select, a')) return;
+    toggleMaximizeCloudWindow();
+  });
+
+  hdr.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if (e.target.closest('button, input, select, a')) return;
+    if (cloudState.maximized) return;
+    const rect = els.cloudModal.getBoundingClientRect();
+    drag.active = true;
+    drag.startX = e.clientX;
+    drag.startY = e.clientY;
+    drag.origLeft = rect.left;
+    drag.origTop = rect.top;
+    els.cloudModal.style.left = `${rect.left}px`;
+    els.cloudModal.style.top = `${rect.top}px`;
+    els.cloudModal.classList.add('dragging-win');
+    hdr.setPointerCapture(e.pointerId);
+  });
+
+  hdr.addEventListener('pointermove', (e) => {
+    if (!drag.active) return;
+    const nextLeft = Math.max(0, Math.min(window.innerWidth - 180, drag.origLeft + (e.clientX - drag.startX)));
+    const nextTop = Math.max(0, Math.min(window.innerHeight - 54, drag.origTop + (e.clientY - drag.startY)));
+    els.cloudModal.style.left = `${nextLeft}px`;
+    els.cloudModal.style.top = `${nextTop}px`;
+  });
+
+  const endWinDrag = (e) => {
+    if (!drag.active) return;
+    drag.active = false;
+    els.cloudModal.classList.remove('dragging-win');
+    try { hdr.releasePointerCapture(e.pointerId); } catch {}
+  };
+  hdr.addEventListener('pointerup', endWinDrag);
+  hdr.addEventListener('pointercancel', endWinDrag);
+})();
+
+els.btnCloudMinimize.addEventListener('click', minimizeCloudWindow);
+els.btnCloudMaximize.addEventListener('click', toggleMaximizeCloudWindow);
+els.btnCloudRestore.addEventListener('click', restoreCloudWindow);
+els.btnCloudMiniClose.addEventListener('click', closeCloudModal);
+
+// --- Cloud Playback Optical Flow & Eulerian Motion Amplification ---
+
+const savedCloudFx = loadJsonPref(STORAGE_CLOUD_FX_KEY);
+const cloudFx = {
+  motion: {
+    ...DEFAULT_MOTION_PREF,
+    ...(savedCloudFx.motion || {}),
+    showBoxes: false,
+    showVector: false,
+    enabled: false, // Start clean when page loads; user clicks Flow / Motion to activate
+  },
+  amp: {
+    ...DEFAULT_AMP_PREF,
+    ...(savedCloudFx.amp || {}),
+    mode: normalizeAmpMode((savedCloudFx.amp || {}).mode),
+    quality: normalizeAmpQuality((savedCloudFx.amp || {}).quality),
+    enabled: false,
+  },
+  panelOpen: false,
+  alertTimer: null,
+};
+
+function saveCloudFx() {
+  saveJsonPref(STORAGE_CLOUD_FX_KEY, {
+    motion: { ...cloudFx.motion, enabled: false },
+    amp: { ...cloudFx.amp, enabled: false },
+  });
+}
+
+const cloudMotionDetector = new MotionDetector(
+  '__cloud_playback__',
+  () => els.cloudVideo,
+  els.cloudMotionCanvas,
+  cloudFx.motion,
+  {
+    playbackMode: true,
+    onMetrics: ({ triggered, scorePct, dirLabel }) => {
+      if (els.cloudMotionMeter) {
+        els.cloudMotionMeter.style.width = `${Math.min(100, Math.round(scorePct * 3.5))}%`;
+      }
+      if (els.cloudMotionScore) {
+        els.cloudMotionScore.textContent = dirLabel
+          ? `${scorePct.toFixed(1)}% · ${dirLabel}`
+          : `${scorePct.toFixed(1)}%`;
+      }
+      if (triggered) {
+        if (els.cloudMotionPill) {
+          els.cloudMotionPill.textContent = dirLabel ? `● MOTION ${dirLabel}` : '● MOTION';
+          els.cloudMotionPill.classList.remove('hidden');
+        }
+        if (cloudFx.alertTimer) clearTimeout(cloudFx.alertTimer);
+        cloudFx.alertTimer = setTimeout(() => {
+          if (els.cloudMotionPill) els.cloudMotionPill.classList.add('hidden');
+        }, 1800);
+      } else if (scorePct === 0 && els.cloudMotionPill) {
+        els.cloudMotionPill.classList.add('hidden');
+      }
+    },
+  }
+);
+
+const cloudMotionAmplifier = new MotionAmplifier(
+  '__cloud_playback__',
+  () => els.cloudVideo,
+  els.cloudAmpCanvas,
+  cloudFx.amp,
+  {
+    playbackMode: true,
+    onMetrics: ({ peakSensorPx }) => {
+      if (els.cloudAmpDisp) {
+        els.cloudAmpDisp.textContent = formatPhysicalDisplacement(peakSensorPx, cloudFx.amp);
+      }
+    },
+  }
+);
+
+function resetCloudFxState() {
+  cloudMotionDetector.resetState();
+  cloudMotionAmplifier.resetState();
+}
+
+function syncCloudFxUi() {
+  const m = cloudFx.motion;
+  const a = cloudFx.amp;
+
+  els.btnCloudMotion.classList.toggle('active-amber', m.enabled);
+  els.btnCloudMotion.textContent = m.enabled ? '👁 Flow On' : '👁 Flow / Motion';
+  els.btnCloudMotionPane.classList.toggle('active-amber', m.enabled);
+  els.btnCloudMotionPane.textContent = m.enabled ? 'Disable Flow / Motion' : 'Enable Flow / Motion';
+
+  for (const btn of document.querySelectorAll('[data-cloud-mot-opt]')) {
+    btn.classList.toggle('active', Boolean(m[btn.dataset.cloudMotOpt]));
+  }
+  els.cloudMotSens.value = String(m.sensitivity);
+  els.cloudMotSensVal.textContent = `${m.sensitivity}%`;
+
+  els.btnCloudAmp.classList.toggle('active-purple', a.enabled);
+  els.btnCloudAmp.textContent = a.enabled ? `⚡ Amp ${a.strength}×` : '⚡ Amplify';
+  els.btnCloudAmpPane.classList.toggle('active-purple', a.enabled);
+  els.btnCloudAmpPane.textContent = a.enabled ? 'Disable Amplify' : 'Enable Amplify';
+  const qTag = a.quality === 'sd' ? 'SD' : 'HD';
+  els.cloudHudAmp.classList.toggle('hidden', !a.enabled);
+  els.cloudHudAmp.textContent =
+    a.mode === 'vibration'
+      ? `🔬 VIB ${a.strength}× ${qTag}`
+      : a.mode === 'warp'
+        ? `🌊 WARP ${a.strength}× ${qTag}`
+        : `✨ PHASE ${a.strength}× ${qTag}`;
+
+  for (const btn of document.querySelectorAll('[data-cloud-amp-quality]')) {
+    btn.classList.toggle('active', btn.dataset.cloudAmpQuality === a.quality);
+  }
+  for (const btn of document.querySelectorAll('[data-cloud-amp-mode]')) {
+    btn.classList.toggle('active-purple', btn.dataset.cloudAmpMode === a.mode);
+  }
+  if (els.btnCloudVibDim) {
+    els.btnCloudVibDim.classList.toggle('hidden', a.mode !== 'vibration');
+    els.btnCloudVibDim.classList.toggle('active', a.vibDimBg !== false);
+  }
+  els.cloudAmpStrength.value = String(a.strength);
+  els.cloudAmpStrengthVal.textContent = `${a.strength}×`;
+  els.cloudAmpSpeed.value = String(a.speed);
+  els.cloudAmpSpeedVal.textContent = formatAmpSpeedLabel(a.speed);
+  els.cloudAmpNoiseGate.value = String(a.noiseGate);
+  els.cloudAmpNoiseGateVal.textContent = String(a.noiseGate);
+  els.cloudAmpSmooth.value = String(a.smooth);
+  els.cloudAmpSmoothVal.textContent = formatAmpSmoothLabel(a.smooth);
+  if (els.cloudAmpPitch) els.cloudAmpPitch.value = String(a.pitchUm);
+  if (els.cloudAmpDist) els.cloudAmpDist.value = String(a.distanceM);
+  if (els.cloudAmpFocal) els.cloudAmpFocal.value = String(a.focalMm);
+
+  els.cloudFxPanel.classList.toggle('hidden', !cloudFx.panelOpen);
+  els.btnCloudFxPanel.classList.toggle('active', cloudFx.panelOpen);
+}
+
+function syncCloudFxEngines() {
+  syncCloudFxUi();
+  if (!cloudState.open) {
+    cloudMotionDetector.stop();
+    cloudMotionAmplifier.stop();
+    return;
+  }
+  cloudMotionDetector.updateConfig(cloudFx.motion);
+  cloudMotionAmplifier.updateConfig(cloudFx.amp);
+}
+
+const toggleCloudMotion = () => {
+  cloudFx.motion.enabled = !cloudFx.motion.enabled;
+  if (cloudFx.motion.enabled) cloudFx.panelOpen = true;
+  syncCloudFxEngines();
+};
+
+const toggleCloudAmp = () => {
+  cloudFx.amp.enabled = !cloudFx.amp.enabled;
+  if (cloudFx.amp.enabled) cloudFx.panelOpen = true;
+  syncCloudFxEngines();
+};
+
+els.btnCloudMotion.addEventListener('click', toggleCloudMotion);
+els.btnCloudMotionPane.addEventListener('click', toggleCloudMotion);
+els.btnCloudAmp.addEventListener('click', toggleCloudAmp);
+els.btnCloudAmpPane.addEventListener('click', toggleCloudAmp);
+els.btnCloudFxPanel.addEventListener('click', () => {
+  cloudFx.panelOpen = !cloudFx.panelOpen;
+  syncCloudFxUi();
+});
+
+for (const btn of document.querySelectorAll('[data-cloud-mot-opt]')) {
+  btn.addEventListener('click', () => {
+    const key = btn.dataset.cloudMotOpt;
+    cloudFx.motion[key] = !cloudFx.motion[key];
+    saveCloudFx();
+    syncCloudFxEngines();
+  });
+}
+
+els.cloudMotSens.addEventListener('input', () => {
+  cloudFx.motion.sensitivity = Number(els.cloudMotSens.value);
+  saveCloudFx();
+  syncCloudFxEngines();
+});
+
+for (const btn of document.querySelectorAll('[data-cloud-amp-quality]')) {
+  btn.addEventListener('click', () => {
+    cloudFx.amp.quality = normalizeAmpQuality(btn.dataset.cloudAmpQuality);
+    saveCloudFx();
+    syncCloudFxEngines();
+  });
+}
+
+for (const btn of document.querySelectorAll('[data-cloud-amp-mode]')) {
+  btn.addEventListener('click', () => {
+    cloudFx.amp.mode = btn.dataset.cloudAmpMode;
+    cloudFx.amp.enabled = true;
+    saveCloudFx();
+    syncCloudFxEngines();
+  });
+}
+
+if (els.btnCloudVibDim) {
+  els.btnCloudVibDim.addEventListener('click', () => {
+    cloudFx.amp.vibDimBg = cloudFx.amp.vibDimBg === false;
+    saveCloudFx();
+    syncCloudFxEngines();
+  });
+}
+
+els.cloudAmpStrength.addEventListener('input', () => {
+  cloudFx.amp.strength = Number(els.cloudAmpStrength.value);
+  saveCloudFx();
+  syncCloudFxEngines();
+});
+
+els.cloudAmpSpeed.addEventListener('input', () => {
+  cloudFx.amp.speed = Number(els.cloudAmpSpeed.value);
+  saveCloudFx();
+  syncCloudFxEngines();
+});
+
+els.cloudAmpNoiseGate.addEventListener('input', () => {
+  cloudFx.amp.noiseGate = Number(els.cloudAmpNoiseGate.value);
+  saveCloudFx();
+  syncCloudFxEngines();
+});
+
+els.cloudAmpSmooth.addEventListener('input', () => {
+  cloudFx.amp.smooth = Number(els.cloudAmpSmooth.value);
+  saveCloudFx();
+  syncCloudFxEngines();
+});
+
+for (const [el, key] of [
+  [els.cloudAmpPitch, 'pitchUm'],
+  [els.cloudAmpDist, 'distanceM'],
+  [els.cloudAmpFocal, 'focalMm'],
+]) {
+  if (!el) continue;
+  el.addEventListener('input', () => {
+    const v = Number(el.value);
+    if (v > 0) {
+      cloudFx.amp[key] = v;
+      saveCloudFx();
+    }
+  });
+}
+
+els.btnCloudAmpReset.addEventListener('click', () => {
+  const wasEnabled = cloudFx.amp.enabled;
+  cloudFx.amp = { ...DEFAULT_AMP_PREF, enabled: wasEnabled };
+  saveCloudFx();
+  syncCloudFxEngines();
+});
+
+// Cleanly reset temporal baselines when scrubbing to a different timestamp in playback
+els.cloudVideo.addEventListener('seeking', resetCloudFxState);
+els.cloudVideo.addEventListener('emptied', resetCloudFxState);
+syncCloudFxUi();
 
 // Wire Cloud Playback Modal Controls
 document.getElementById('btnCloudPlayback').addEventListener('click', () => openCloudModal());
@@ -2910,6 +6808,19 @@ els.cloudConfigForm.addEventListener('submit', async (e) => {
 // --- Wire Global Controls ---
 
 document.getElementById('btnAddCamera').addEventListener('click', () => openCameraModal());
+els.soundSourceBadge.addEventListener('click', () => {
+  const targetId = state.topSoundCameraId;
+  if (!targetId) return;
+  if (state.minimizedCams.has(targetId)) {
+    setCameraMinimized(targetId, false);
+  }
+  selectCamera(targetId);
+  const card = els.grid.querySelector(`[data-cam-id="${targetId}"]`);
+  if (card) {
+    card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    showCardToast(targetId, '🔊 Active Sound Source');
+  }
+});
 document.getElementById('btnEmptyAdd').addEventListener('click', () => openCameraModal());
 document.getElementById('btnDiscover').addEventListener('click', runLanDiscovery);
 document.getElementById('btnEmptyDiscover').addEventListener('click', runLanDiscovery);
@@ -2926,6 +6837,10 @@ document.getElementById('btnClearMotion').addEventListener('click', async () => 
 });
 document.getElementById('btnCloseModal').addEventListener('click', closeCameraModal);
 document.getElementById('btnCancelModal').addEventListener('click', closeCameraModal);
+els.btnVerticalTabs.addEventListener('click', () => setVerticalTabsEnabled(!state.vtabsEnabled));
+els.btnVtabRestoreAll.addEventListener('click', restoreAllMinimizedCams);
+document.getElementById('btnRestoreAllEmpty').addEventListener('click', restoreAllMinimizedCams);
+els.btnDetectWebcams.addEventListener('click', () => detectLocalWebcams(true));
 els.camProtocol.addEventListener('change', updateProtocolFields);
 els.btnParseQr.addEventListener('click', parseQrString);
 els.qrInput.addEventListener('paste', () => setTimeout(parseQrString, 30));
@@ -2941,8 +6856,8 @@ for (const btn of document.querySelectorAll('[data-layout]')) {
   btn.addEventListener('click', () => {
     for (const b of document.querySelectorAll('[data-layout]')) b.classList.remove('active');
     btn.classList.add('active');
-    const layout = btn.dataset.layout;
-    els.grid.className = `camera-grid layout-${layout}`;
+    state.gridLayout = btn.dataset.layout;
+    applyGridLayoutClass();
   });
 }
 
@@ -2951,14 +6866,19 @@ els.cameraForm.addEventListener('submit', async (e) => {
   els.formError.classList.add('hidden');
 
   const editId = els.editCameraId.value;
+  const proto = els.camProtocol.value;
+  const selectedWebcamOpt = els.camWebcamDevice.selectedOptions && els.camWebcamDevice.selectedOptions[0];
   const payload = {
     name: els.camName.value.trim(),
-    protocol: els.camProtocol.value,
+    protocol: proto,
     qrCode: els.qrInput.value.trim(),
     deviceId: els.camDeviceId.value.trim(),
     ip: els.camIp.value.trim(),
     rtspUrl: els.camRtspUrl.value.trim(),
-    port: Number(els.camPort.value) || (els.camProtocol.value === 'rtsp' ? 554 : 8800),
+    webcamDeviceId: proto === 'webcam' ? els.camWebcamDevice.value : '',
+    webcamLabel: proto === 'webcam' && selectedWebcamOpt ? selectedWebcamOpt.textContent : '',
+    webcamResolution: proto === 'webcam' ? els.camWebcamRes.value : '720p',
+    port: Number(els.camPort.value) || (proto === 'rtsp' ? 554 : 8800),
     username: els.camUsername.value.trim() || 'admin',
     quality: els.camQuality.value,
     renderMode: els.camRenderMode.value,
@@ -3022,7 +6942,7 @@ function isTypingInForm(target) {
 function getKeyboardTargetCameraId() {
   if (
     lb.open ||
-    cloudState.open ||
+    (cloudState.open && !cloudState.minimized && els.cloudModal.contains(document.activeElement)) ||
     !els.cameraModal.classList.contains('hidden') ||
     !els.discoverModal.classList.contains('hidden') ||
     !els.motionModal.classList.contains('hidden')
@@ -3065,7 +6985,9 @@ document.addEventListener('keydown', (e) => {
   }
 
   if (e.key === 'Escape') {
-    closeCloudModal();
+    if (cloudState.open && !cloudState.minimized && els.cloudModal.contains(document.activeElement)) {
+      closeCloudModal();
+    }
     closeCameraModal();
     els.discoverModal.classList.add('hidden');
     els.motionModal.classList.add('hidden');
@@ -3126,6 +7048,7 @@ window.addEventListener('resize', reclampAllVideoZooms);
 document.addEventListener('fullscreenchange', reclampAllVideoZooms);
 
 // Boot
+setVerticalTabsEnabled(state.vtabsEnabled);
 checkHealth();
 loadMotionEvents();
 connectWs();

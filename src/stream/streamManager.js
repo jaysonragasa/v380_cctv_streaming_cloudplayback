@@ -26,6 +26,12 @@ class StreamManager extends EventEmitter {
     if (existing) {
       existing.stop();
       existing.removeAllListeners();
+      this.sessions.delete(cam.id);
+    }
+
+    // Browser-local webcams stream directly via getUserMedia; no server-side FFmpeg session needed
+    if (cam.protocol === 'webcam') {
+      return null;
     }
 
     const session = new CameraSession(cam, { ffmpegPath: this.ffmpegPath });
@@ -43,16 +49,33 @@ class StreamManager extends EventEmitter {
     return session;
   }
 
+  getFallbackStatus(cam) {
+    if (cam.protocol === 'webcam') {
+      return {
+        id: cam.id,
+        state: 'webcam',
+        source: 'webcam',
+        message: 'Local Browser Webcam',
+        fps: 0,
+        micEnabled: Boolean(cam.micEnabled),
+      };
+    }
+    return { id: cam.id, state: 'stopped', message: 'Idle', fps: 0, micEnabled: Boolean(cam.micEnabled) };
+  }
+
   listWithStatus() {
     return this.store.list().map((cam) => {
       const session = this.sessions.get(cam.id);
       return {
         ...cam,
-        status: session
-          ? session.getStatus()
-          : { id: cam.id, state: 'stopped', message: 'Idle', fps: 0 },
+        status: session ? session.getStatus() : this.getFallbackStatus(cam),
       };
     });
+  }
+
+  reorderCameras(ids) {
+    this.store.reorder(ids);
+    return this.listWithStatus();
   }
 
   addCamera(input) {
@@ -60,7 +83,7 @@ class StreamManager extends EventEmitter {
     const session = this.createSession(internal, internal.autoStart !== false);
     return {
       ...pub,
-      status: session.getStatus(),
+      status: session ? session.getStatus() : this.getFallbackStatus(pub),
     };
   }
 
@@ -72,7 +95,7 @@ class StreamManager extends EventEmitter {
     const session = this.createSession(res.internal, wasRunning);
     return {
       ...res.public,
-      status: session.getStatus(),
+      status: session ? session.getStatus() : this.getFallbackStatus(res.public),
     };
   }
 
@@ -87,10 +110,11 @@ class StreamManager extends EventEmitter {
   }
 
   startCamera(id) {
+    const cam = this.store.getInternal(id);
+    if (!cam) return null;
+    if (cam.protocol === 'webcam') return this.getFallbackStatus(cam);
     let session = this.sessions.get(id);
     if (!session) {
-      const cam = this.store.getInternal(id);
-      if (!cam) return null;
       session = this.createSession(cam, false);
     }
     session.start();
@@ -98,6 +122,9 @@ class StreamManager extends EventEmitter {
   }
 
   stopCamera(id) {
+    const cam = this.store.getInternal(id);
+    if (!cam) return null;
+    if (cam.protocol === 'webcam') return this.getFallbackStatus(cam);
     const session = this.sessions.get(id);
     if (!session) return null;
     session.stop();
@@ -107,6 +134,7 @@ class StreamManager extends EventEmitter {
   restartCamera(id) {
     const cam = this.store.getInternal(id);
     if (!cam) return null;
+    if (cam.protocol === 'webcam') return this.getFallbackStatus(cam);
     const session = this.createSession(cam, true);
     return session.getStatus();
   }

@@ -1,6 +1,6 @@
 # V380 CCTV Streaming Hub & Cloud Playback (Node.js)
 
-A self-hosted, multi-camera **Node.js NVR web dashboard** for **V380 / V380 Pro** and **RTSP** IP cameras — featuring low-latency live HD streaming, full PTZ & hardware recalibration, spotlight & IR control, GPU thermal/night-vision color filters, live microphone audio, real-time motion detection with zoom/pan snapshot inspection, and a built-in **V380 24h Cloud Playback browser & MP4 player**.
+A self-hosted, multi-camera **Node.js NVR web dashboard** for **V380 / V380 Pro**, **RTSP**, and **Local USB/Built-in Webcams** — featuring low-latency live HD streaming, Windows-style Vertical Tabs & camera minimizing, drag-and-drop camera reordering, full PTZ & hardware recalibration, spotlight & IR control, GPU thermal/night-vision color filters, live microphone audio with active sound source indicators, real-time Optical Flow & **WebGL2 Full-HD Motion Amplification** (Phase-Based Riesz, Motion Warp & Vibration Map), and a floating draggable **V380 24h Cloud Playback** browser & MP4 player.
 
 ![Multi-Camera Live Dashboard](docs/screenshots/dashboard-live.png)
 
@@ -8,18 +8,21 @@ A self-hosted, multi-camera **Node.js NVR web dashboard** for **V380 / V380 Pro*
 
 ## Features
 
-### 1. Multi-Camera Live Streaming Dashboard
-- **Simultaneous Multi-Camera Grid**: Monitor multiple V380 / V380 Pro and RTSP cameras side-by-side with `Auto`, `1×1`, `2×2`, `3×3`, and **Fullscreen** views.
+### 1. Multi-Camera Live Streaming Dashboard & Workspace UX
+- **Simultaneous Multi-Camera Grid**: Monitor V380 / V380 Pro, RTSP, and local USB/built-in webcams side-by-side with `Auto`, `1×1`, `2×2`, `3×3`, and **Fullscreen** views.
+- **Vertical Tabs Sidebar & Windows-Style Minimizing**: Enabled by default as a taskbar-style camera list — click `─` on any camera to minimize it completely out of the grid (keeping streams, mic, and motion detection active in the background), click any Vertical Tab to focus (blue window border) or restore a minimized camera back into the grid, and use `▢ Restore All` or the bottom-left fallback dock whenever Vertical Tabs is hidden.
+- **Drag-and-Drop Camera Reordering**: Drag camera card headers or Vertical Tabs to reorder your cameras — persisted automatically on the server via `POST /api/cameras/reorder`.
 - **Low-CPU HD Streaming (MSE fMP4 + MJPEG Fallback)**: Remuxes camera H.264 streams via FFmpeg into fragmented MP4 (`fMP4`) streamed over a single multiplexed WebSocket (`/ws`), with automatic fallback to MJPEG when needed and live HD/SD quality switching.
 - **External Viewer Endpoints**: Exposes per-camera HTTP multipart MJPEG (`/api/cameras/:id/mjpeg`) and live JPEG snapshots (`/api/cameras/:id/snapshot.jpg`) for VLC, OBS, or Home Assistant.
 - **Digital Zoom & Pan on Live Video**: Zoom `1.0×`–`6.0×` (buttons, `+`/`-`, scroll wheel, double-click, or pinch) and drag to pan smoothly across both grid and fullscreen stages.
 
-### 2. Broad V380, V380 Pro & RTSP Compatibility
-- **4 Connection Modes**:
+### 2. Broad V380, V380 Pro, RTSP & Local Webcam Compatibility
+- **5 Source Modes**:
   - `V380 Auto (LAN → Cloud Relay)` — tries direct LAN first, falls back seamlessly to V380's Cloud Relay (`dispa1.av380.net:8001`).
   - `V380 LAN Direct (TCP 8800)` — direct local network streaming with zero cloud dependency.
   - `V380 Cloud Relay` — stream remotely using only Device ID + username/password.
   - `RTSP` — connect any generic or RTSP-enabled IP camera.
+  - `Local Webcam (USB / Built-in)` — add local browser webcams via `getUserMedia` with device picker, resolution selector (`480p` / `720p` / `1080p`), local snapshots, mic activity monitoring, filters, Optical Flow, and Motion Amplification.
 - **Legacy & Modern Encrypted Firmware**: Supports both older unencrypted V380 cameras (`<= v30`) and newer AES-encrypted V380 Pro streams (`v31/v32`, H.264 & H.265/HEVC) with flow-control ACKs and automatic `admin → Device ID` username fallback.
 - **QR Code Parser & LAN Auto-Discovery**: Paste a sticker QR (`V380^...`), Share QR (`HSS^...`), AP hotspot name (`MV...`), or bare Device ID to auto-fill camera details, or scan your local network over UDP `10008`/`10009` from the UI or CLI (`npm run discover`).
 
@@ -35,18 +38,24 @@ A self-hosted, multi-camera **Node.js NVR web dashboard** for **V380 / V380 Pro*
 - **9 Real-Time GPU Color Filters**: Normal, **🔥 Ironbow Thermal Heatmap**, **🌈 Jet Thermal**, **🟢 Tactical Night Vision (NVG)**, **⬛ Grayscale**, **⚡ Low-Light Gamma Lift**, **🟠 Warm Amber**, **📐 Edge / Silhouette Detect**, and **🩻 Invert / X-Ray**.
 - **Per-Camera Image Sliders**: Real-time **Exposure (`-2.0` to `+2.0 EV`)**, **Brightness**, **Saturation**, and **Contrast** sliders saved automatically per camera in `localStorage`.
 
-### 5. Real-Time Motion Detection, Snapshot Log & Zoom/Pan Lightbox
-- **Adaptive Background-Subtraction Motion Detection**: Per-camera real-time motion analysis with adjustable sensitivity (`10%–100%`), live motion bounding-box overlays, red alert indicator, and optional Web Audio alert chime.
-- **Persistent Snapshot Archive**: Automatically captures timestamped JPEG event snapshots to `data/motion/` (rolling 60-event archive) viewable from the **Motion Log**.
-- **Interactive Enlarged Snapshot Lightbox**: Click any motion event thumbnail to preview full-screen with smooth **100%–800% zoom**, **click-and-drag pan**, pinch-to-zoom, keyboard navigation (`←`/`→`, `+`/`-`, `0`, `Esc`), and 1-click download.
+### 5. Real-Time Optical Flow, Motion Amplification (WebGL2 Full-HD) & Snapshot Lightbox
+- **Pixel-Grid Optical Flow (`20×11` Lucas–Kanade)**: Real-time local pixel-patch motion vectors with direction arrows color-coded by movement speed, adjustable sensitivity (`10%–100%`), red alert indicator, and optional Web Audio alert chime.
+- **Real-Time Motion Amplification (Live Streams & Cloud Playback)**: Reveal subtle micro-movements (swaying leaves, motor/generator vibrations) with 3 selectable modes and **`SD | HD`** resolution toggle:
+  - **✨ Phase-Based (Riesz)**: Multi-scale quaternionic Riesz pyramid phase extraction (`Δφ / ω`) driving a Full-HD WebGL2 GPU warp — keeping static details razor-sharp while magnifying subtle physical oscillations without color clipping.
+  - **🌊 Motion Warp**: Sub-pixel Lucas–Kanade temporal displacement field with Full-HD GPU bilinear warping.
+  - **🔬 Vibration Map**: Glowing cyan→yellow→orange displacement heat overlay with a toggleable **🌑 Dark Overlay** (transparent HD overlay when off).
+  - **Real-World Displacement Calibration**: Converts sub-pixel shifts into physical units (`µm` / `mm`) using pinhole camera geometry ($\Delta X_{\text{real}} = \Delta x_{\text{pixel}} \cdot \frac{p \cdot D}{f}$) with configurable pixel pitch `p`, distance `D`, and focal length `f`.
+- **Persistent Snapshot Archive & Zoom/Pan Lightbox**: Automatically captures timestamped JPEG event snapshots to `data/motion/` (rolling 60-event archive); click any event thumbnail to preview with smooth **100%–800% zoom**, **click-and-drag pan**, pinch-to-zoom, keyboard navigation (`←`/`→`, `+`/`-`, `0`, `Esc`), and 1-click download.
 
-### 6. Live Camera Microphone Audio
+### 6. Live Camera Microphone Audio & Active Sound Source Indicators
 - **Real-Time 8 kHz Audio Monitoring**: Decrypts V380's `0x1a` G.711 A-law audio frames on the server, streams them over WebSocket, and decodes them in-browser using the Web Audio API with per-camera mute toggle, speaker volume slider, and live RMS audio level meter.
+- **Multi-Camera Active Sound Source Identification**: Adaptive ambient noise-floor detection highlights whichever camera is actively picking up sound with a clickable top-bar `Sound: <Camera>` badge + live EQ bars (auto-restores & jumps to that camera), glowing green card border, header `SOUND` badge, on-video `🔊 SOUND %` pill, sidebar indicator, and **🎧 Solo Mic** isolation.
 
-### 7. V380 24h Cloud Playback Browser & Video Player
+### 7. Floating V380 24h Cloud Playback Window & Video Player
+- **Non-Blocking Floating Window**: Drag by its titlebar, resize from the corner, **minimize (`─`)** to a floating bottom-right taskbar pill, or **maximize (`▢`)** while continuing to monitor and interact with live cameras behind it.
 - **Browse V380 Cloud Recordings in Your Browser**: Connect directly to V380's 24h Cloud Playback service — no mobile app required.
 - **Interactive 24-Hour Timeline**: Stacked hourly activity bar chart distinguishing **Continuous** (blue) and **Motion / Event** (amber) recordings; click any hour to filter clips immediately.
-- **In-Browser HTML5 MP4 Player**: Downloads raw H.264 + G.711 A-law clips over V380's binary TCP `443` playback protocol, remuxes them via FFmpeg into fast-start `H.264 + AAC` `.mp4` files with HTTP Range scrubbing, and caches the 30 most recent clips locally in `data/cloud_cache/`.
+- **In-Browser HTML5 MP4 Player + Playback FX**: Downloads raw H.264 + G.711 A-law clips over V380's binary TCP `443` playback protocol, remuxes them via FFmpeg into fast-start `H.264 + AAC` `.mp4` files with HTTP Range scrubbing (local 30-clip cache in `data/cloud_cache/`), and supports live **Optical Flow** and **WebGL2 HD/SD Motion Amplification** right on recorded playback clips.
 - **DVR-Style Playback Controls**: Playback speeds (`0.5×`, `1×`, `1.5×`, `2×`, `4×`), **◀ Earlier / Later ▶** clip stepping, **Auto-Next** continuous chronological playback, **All / Motion Events / Continuous** filter chips, **Jump Time** search (`HH:MM`), and 1-click **⬇ Download MP4**.
 - **1-Click PCAP Token Setup & Refresh**: Upload a short `.pcap` / `.pcapng` capture from PCAPdroid to automatically extract and encrypt your V380 Cloud Account ID, session token, and server endpoints.
 
@@ -174,6 +183,7 @@ If you have an active V380 Cloud Storage / 24h Playback subscription:
 | `GET /api/discover` | UDP LAN scan (`10008`/`10009`) for V380 cameras |
 | `POST /api/qr/parse` | Parse `V380^`, `HSS^`, `MV...`, or numeric Device ID |
 | `GET / POST /api/cameras` | List cameras (sanitized) or add a new camera |
+| `POST /api/cameras/reorder` | Persist custom drag-and-drop camera display order |
 | `PATCH / DELETE /api/cameras/:id` | Update camera settings or remove a camera |
 | `POST /api/cameras/:id/{start,stop,restart}` | Control camera streaming session |
 | `POST /api/cameras/:id/control` | Send V380 commands (`ptz_*`, `light_*`, `image_*`, `siren_*`) |

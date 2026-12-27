@@ -889,3 +889,67 @@ test('End-to-end V380 Cloud Playback API (PCAP import, dates, clips, MP4 remux +
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Local Webcam camera source and persistent camera drag-reorder API', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'v380-reorder-'));
+  const appServer = createAppServer({ dataDir: tmpDir, autoInitStreams: false });
+  await new Promise((r) => appServer.server.listen(0, '127.0.0.1', r));
+  const baseUrl = `http://127.0.0.1:${appServer.server.address().port}`;
+
+  try {
+    // 1. Add a Local Webcam camera (no deviceId, IP, or password required)
+    const wRes = await fetch(`${baseUrl}/api/cameras`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Desk USB Webcam',
+        protocol: 'webcam',
+        webcamDeviceId: 'usb-cam-01',
+        webcamLabel: 'Logitech C920',
+        webcamResolution: '1080p',
+      }),
+    });
+    assert.equal(wRes.status, 201);
+    const { camera: wCam } = await wRes.json();
+    assert.equal(wCam.protocol, 'webcam');
+    assert.equal(wCam.webcamResolution, '1080p');
+    assert.equal(wCam.status.state, 'webcam');
+
+    // 2. Add two additional cameras so we can verify persistent reordering
+    const c2 = (await (await fetch(`${baseUrl}/api/cameras`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Cam B', protocol: 'rtsp', rtspUrl: 'rtsp://127.0.0.1:554/b', autoStart: false }),
+    })).json()).camera;
+
+    const c3 = (await (await fetch(`${baseUrl}/api/cameras`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Cam C', protocol: 'rtsp', rtspUrl: 'rtsp://127.0.0.1:554/c', autoStart: false }),
+    })).json()).camera;
+
+    // 3. Reorder to [c3, wCam, c2] via POST /api/cameras/reorder
+    const rRes = await fetch(`${baseUrl}/api/cameras/reorder`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: [c3.id, wCam.id, c2.id] }),
+    });
+    assert.equal(rRes.status, 200);
+    const { cameras: reordered } = await rRes.json();
+    assert.deepEqual(
+      reordered.map((c) => c.id),
+      [c3.id, wCam.id, c2.id]
+    );
+
+    // 4. Reload CameraStore from disk and verify order & webcam fields persisted
+    const reloaded = new CameraStore(tmpDir);
+    assert.deepEqual(
+      reloaded.list().map((c) => c.id),
+      [c3.id, wCam.id, c2.id]
+    );
+    assert.equal(reloaded.get(wCam.id).webcamLabel, 'Logitech C920');
+  } finally {
+    appServer.shutdown();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -5,9 +5,10 @@ const path = require('path');
 const crypto = require('crypto');
 const { parseV380Qr } = require('../v380/qrParser');
 
-const ALLOWED_PROTOCOLS = new Set(['v380-auto', 'v380-lan', 'v380-cloud', 'rtsp']);
+const ALLOWED_PROTOCOLS = new Set(['v380-auto', 'v380-lan', 'v380-cloud', 'rtsp', 'webcam']);
 const ALLOWED_QUALITIES = new Set(['hd', 'sd']);
 const ALLOWED_MODES = new Set(['mse', 'mjpeg']);
+const ALLOWED_WEBCAM_RES = new Set(['480p', '720p', '1080p']);
 
 class CameraStore {
   constructor(dataDir) {
@@ -103,6 +104,9 @@ class CameraStore {
       ip: cam.ip || '',
       port: cam.port,
       rtspUrl: cam.rtspUrl || '',
+      webcamDeviceId: cam.webcamDeviceId || '',
+      webcamLabel: cam.webcamLabel || '',
+      webcamResolution: cam.webcamResolution || '720p',
       username: cam.username || 'admin',
       hasPassword: Boolean(cam.password),
       quality: cam.quality || 'hd',
@@ -159,6 +163,13 @@ class CameraStore {
 
     const ip = input.ip !== undefined ? String(input.ip || '').trim() : existing?.ip || '';
     const rtspUrl = input.rtspUrl !== undefined ? String(input.rtspUrl || '').trim() : existing?.rtspUrl || '';
+    const webcamDeviceId =
+      input.webcamDeviceId !== undefined ? String(input.webcamDeviceId || '').trim() : existing?.webcamDeviceId || '';
+    const webcamLabel =
+      input.webcamLabel !== undefined ? String(input.webcamLabel || '').trim() : existing?.webcamLabel || '';
+    const webcamResolution = ALLOWED_WEBCAM_RES.has(input.webcamResolution)
+      ? input.webcamResolution
+      : existing?.webcamResolution || '720p';
     const defaultPort = protocol === 'rtsp' ? 554 : 8800;
     const rawPort = input.port !== undefined && input.port !== '' ? Number(input.port) : existing?.port || defaultPort;
     const port = Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : defaultPort;
@@ -181,7 +192,9 @@ class CameraStore {
 
     let name = input.name !== undefined ? String(input.name || '').trim() : existing?.name || '';
     if (!name) {
-      if (deviceId) {
+      if (protocol === 'webcam') {
+        name = webcamLabel || `Local Webcam ${this.cameras.length + 1}`;
+      } else if (deviceId) {
         name = model ? `V380 ${deviceId} (${model})` : `V380 ${deviceId}`;
       } else if (ip) {
         name = `CCTV ${ip}`;
@@ -210,6 +223,9 @@ class CameraStore {
       ip,
       port,
       rtspUrl,
+      webcamDeviceId,
+      webcamLabel,
+      webcamResolution,
       username,
       password,
       quality,
@@ -254,6 +270,30 @@ class CameraStore {
     this.cameras.splice(idx, 1);
     this.save();
     return true;
+  }
+
+  reorder(ids) {
+    if (!Array.isArray(ids)) {
+      throw new Error('ids must be an array of camera IDs');
+    }
+    const byId = new Map(this.cameras.map((c) => [c.id, c]));
+    const next = [];
+    const seen = new Set();
+    for (const id of ids) {
+      const cam = byId.get(id);
+      if (cam && !seen.has(id)) {
+        next.push(cam);
+        seen.add(id);
+      }
+    }
+    for (const cam of this.cameras) {
+      if (!seen.has(cam.id)) {
+        next.push(cam);
+      }
+    }
+    this.cameras = next;
+    this.save();
+    return this.list();
   }
 }
 

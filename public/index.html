@@ -75,6 +75,10 @@
       </div>
       <div class="stats-pill" id="liveSummary">0 / 0 Live</div>
       <div class="stats-pill subtle" id="wsBadge">Connecting...</div>
+      <button type="button" class="stats-pill sound-source-pill hidden" id="soundSourceBadge" title="Click to jump to the active sound source">
+        <span class="eq-bars" id="soundSourceEq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span id="soundSourceText">Mic Listening</span>
+      </button>
     </div>
 
     <div class="topbar-right">
@@ -84,6 +88,7 @@
         <button class="btn-icon" data-layout="2" title="2x2 View">2×2</button>
         <button class="btn-icon" data-layout="3" title="3x3 View">3×3</button>
       </div>
+      <button class="btn btn-secondary" id="btnVerticalTabs" title="Enable / Disable Vertical Camera Tabs Sidebar">◧ Vertical Tabs</button>
       <button class="btn btn-secondary" id="btnCloudPlayback">☁️ Cloud Playback</button>
       <button class="btn btn-secondary" id="btnMotionLog">Motion Log <span class="badge-count" id="motionCount">0</span></button>
       <button class="btn btn-secondary" id="btnDiscover">Scan LAN</button>
@@ -91,28 +96,54 @@
     </div>
   </header>
 
-  <main class="main-wrap">
-    <div class="alert-banner hidden" id="ffmpegAlert">
-      FFmpeg was not detected on PATH. Install FFmpeg to enable live video streaming.
-    </div>
-
-    <section class="empty-state hidden" id="emptyState">
-      <div class="empty-card">
-        <div class="empty-icon">📹</div>
-        <h2>No CCTV Cameras Added Yet</h2>
-        <p>
-          Add V380 / V380 Pro cameras by pasting their QR code (e.g. <code>V380^12345678^...</code>)
-          or Device ID with username &amp; password, or add any RTSP IP camera.
-        </p>
-        <div class="empty-actions">
-          <button class="btn btn-primary" id="btnEmptyAdd">+ Add First Camera</button>
-          <button class="btn btn-secondary" id="btnEmptyDiscover">Scan Local Network</button>
+  <div class="workspace-shell" id="workspaceShell">
+    <aside class="vtabs-sidebar" id="vtabsSidebar" aria-label="Camera Sources">
+      <div class="vtabs-head">
+        <span>Cameras</span>
+        <div class="vtabs-head-actions">
+          <button type="button" class="chip-btn hidden" id="btnVtabRestoreAll" title="Restore all minimized cameras">▢ Restore All</button>
         </div>
       </div>
-    </section>
+      <div class="vtabs-list" id="vtabsList"></div>
+      <div class="vtabs-foot">Drag to reorder · Click to focus or restore</div>
+    </aside>
 
-    <section class="camera-grid layout-auto" id="cameraGrid"></section>
-  </main>
+    <main class="main-wrap">
+      <div class="alert-banner hidden" id="ffmpegAlert">
+        FFmpeg was not detected on PATH. Install FFmpeg to enable live video streaming.
+      </div>
+
+      <section class="empty-state hidden" id="emptyState">
+        <div class="empty-card">
+          <div class="empty-icon">📹</div>
+          <h2>No CCTV Cameras Added Yet</h2>
+          <p>
+            Add V380 / V380 Pro cameras by pasting their QR code (e.g. <code>V380^12345678^...</code>),
+            any RTSP IP camera, or a local USB / built-in webcam.
+          </p>
+          <div class="empty-actions">
+            <button class="btn btn-primary" id="btnEmptyAdd">+ Add First Camera</button>
+            <button class="btn btn-secondary" id="btnEmptyDiscover">Scan Local Network</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="empty-state hidden" id="allMinimizedState">
+        <div class="empty-card">
+          <div class="empty-icon">🪟</div>
+          <h2>All Camera Windows Minimized</h2>
+          <p>
+            Your cameras are still running in the background. Click any camera in <strong>Vertical Tabs</strong> on the left to restore it, or restore all cameras at once.
+          </p>
+          <div class="empty-actions">
+            <button class="btn btn-primary" id="btnRestoreAllEmpty">▢ Restore All Cameras</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="camera-grid layout-auto" id="cameraGrid"></section>
+    </main>
+  </div>
 
   <!-- Add / Edit Camera Modal -->
   <div class="modal-backdrop hidden" id="cameraModal">
@@ -146,6 +177,7 @@
               <option value="v380-lan">V380 LAN Direct (Port 8800)</option>
               <option value="v380-cloud">V380 Cloud Relay (ID + User/Pass)</option>
               <option value="rtsp">RTSP Camera (Generic / V380 RTSP)</option>
+              <option value="webcam">Local Webcam (USB / Built-in Camera)</option>
             </select>
           </div>
         </div>
@@ -166,7 +198,30 @@
           <input type="text" id="camRtspUrl" placeholder="rtsp://192.168.1.50:554/live/ch00_1" autocomplete="off" />
         </div>
 
-        <div class="form-row">
+        <div class="hidden" id="webcamFields">
+          <div class="form-row">
+            <div class="form-group">
+              <label for="camWebcamDevice">Webcam Device</label>
+              <div class="input-row">
+                <select id="camWebcamDevice">
+                  <option value="">Default System Camera</option>
+                </select>
+                <button type="button" class="btn btn-secondary btn-sm" id="btnDetectWebcams">Detect</button>
+              </div>
+              <div class="field-note" id="webcamDetectMsg">Click Detect to grant browser permission and list all attached USB/built-in cameras.</div>
+            </div>
+            <div class="form-group">
+              <label for="camWebcamRes">Capture Resolution</label>
+              <select id="camWebcamRes">
+                <option value="720p">1280×720 (HD)</option>
+                <option value="1080p">1920×1080 (Full HD)</option>
+                <option value="480p">640×480 (SD)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-row" id="authFields">
           <div class="form-group">
             <label for="camUsername">Username <span class="hint">(admin or Device ID)</span></label>
             <input type="text" id="camUsername" value="admin" placeholder="admin or 12345678" autocomplete="username" />
@@ -180,7 +235,7 @@
           </div>
         </div>
 
-        <div class="form-row three-col">
+        <div class="form-row three-col" id="streamOptionFields">
           <div class="form-group">
             <label for="camPort">Port</label>
             <input type="number" id="camPort" value="8800" min="1" max="65535" />
@@ -249,21 +304,25 @@
     </div>
   </div>
 
-  <!-- V380 24h Cloud Playback Modal -->
-  <div class="modal-backdrop hidden" id="cloudModal">
-    <div class="modal modal-cloud" role="dialog" aria-modal="true" aria-labelledby="cloudModalTitle">
-      <div class="modal-header">
-        <div class="cloud-header-left">
-          <h2 id="cloudModalTitle">☁️ V380 24h Cloud Playback</h2>
-          <span class="stats-pill subtle" id="cloudAuthBadge">Checking...</span>
-        </div>
-        <div class="cloud-header-right">
-          <button type="button" class="btn btn-secondary btn-sm" id="btnCloudToggleSetup">Token / PCAP Setup</button>
-          <button class="btn-close" id="btnCloseCloud" aria-label="Close">&times;</button>
+  <!-- V380 24h Cloud Playback Floating Window (Draggable, Minimizable, Maximizable, Non-Blocking) -->
+  <div class="cloud-window hidden" id="cloudModal" role="dialog" aria-modal="false" aria-labelledby="cloudModalTitle">
+    <div class="modal-header cloud-drag-handle" id="cloudWindowHeader" title="Drag to move window (double-click to maximize)">
+      <div class="cloud-header-left">
+        <span class="win-grip" aria-hidden="true">⋮⋮</span>
+        <h2 id="cloudModalTitle">☁️ V380 24h Cloud Playback</h2>
+        <span class="stats-pill subtle" id="cloudAuthBadge">Checking...</span>
+      </div>
+      <div class="cloud-header-right">
+        <button type="button" class="btn btn-secondary btn-sm" id="btnCloudToggleSetup">Token / PCAP Setup</button>
+        <div class="win-btn-group">
+          <button type="button" class="win-btn" id="btnCloudMinimize" title="Minimize to dock" aria-label="Minimize">─</button>
+          <button type="button" class="win-btn" id="btnCloudMaximize" title="Maximize / Restore" aria-label="Maximize">□</button>
+          <button type="button" class="win-btn close" id="btnCloseCloud" title="Close" aria-label="Close">&times;</button>
         </div>
       </div>
+    </div>
 
-      <div class="modal-body cloud-modal-body">
+    <div class="modal-body cloud-modal-body cloud-window-body">
         <!-- Collapsible Auth / PCAP Import Panel -->
         <div class="cloud-setup-panel hidden" id="cloudSetupPanel">
           <div class="cloud-setup-grid">
@@ -355,8 +414,16 @@
         <!-- Split View: Video Player + Clip List -->
         <div class="cloud-workspace">
           <div class="cloud-player-col">
-            <div class="cloud-video-stage">
+            <div class="cloud-video-stage" id="cloudVideoStage">
               <video id="cloudVideo" class="cloud-video" controls playsinline></video>
+              <canvas id="cloudAmpCanvas" class="amp-canvas cloud-amp-canvas hidden"></canvas>
+              <canvas id="cloudMotionCanvas" class="motion-canvas"></canvas>
+              <div class="stage-alert-stack">
+                <div class="motion-pill hidden" id="cloudMotionPill">● MOTION</div>
+              </div>
+              <div class="cloud-stage-badges">
+                <span class="hud-tag hud-amp hidden" id="cloudHudAmp">✨ PHASE 7× HD</span>
+              </div>
               <div class="cloud-video-overlay" id="cloudVideoOverlay">
                 <div class="cloud-spinner hidden" id="cloudSpinner"></div>
                 <div id="cloudVideoOverlayMsg">Select a clip on the right to start playback</div>
@@ -380,7 +447,95 @@
                   <button type="button" class="chip-btn" data-cloud-speed="4">4×</button>
                 </div>
                 <button type="button" class="chip-btn active-green" id="btnCloudAutoNext" title="Automatically play the next clip in time when current clip ends">Auto-Next: On</button>
+                <span class="lb-divider"></span>
+                <button type="button" class="chip-btn" id="btnCloudMotion" title="Toggle Optical Flow &amp; Motion Detection on playback">👁 Flow / Motion</button>
+                <button type="button" class="chip-btn" id="btnCloudAmp" title="Toggle Eulerian Motion Amplification on playback">⚡ Amplify</button>
+                <button type="button" class="chip-btn" id="btnCloudFxPanel" title="Show/Hide Playback Motion &amp; Amplification Sliders">⚙ FX</button>
                 <a class="chip-btn hidden" id="btnCloudDownload" download style="text-decoration:none">⬇ Download MP4</a>
+              </div>
+            </div>
+
+            <!-- Playback Optical Flow & Motion Amplification Controls -->
+            <div class="cloud-fx-panel hidden" id="cloudFxPanel">
+              <div class="section-card">
+                <div class="section-card-head">
+                  <span>Playback Motion &amp; Optical Flow</span>
+                  <div style="display:flex;gap:5px;align-items:center">
+                    <span class="hint" id="cloudMotionScore">0.0%</span>
+                    <button type="button" class="chip-btn" id="btnCloudMotionPane">Enable Flow / Motion</button>
+                  </div>
+                </div>
+                <div class="ptz-row">
+                  <button type="button" class="chip-btn active" data-cloud-mot-opt="showFlow" title="20×11 Lucas-Kanade pixel-grid optical flow dots &amp; local direction arrows">Flow Grid</button>
+                  <button type="button" class="chip-btn hidden" data-cloud-mot-opt="showBoxes">Motion Boxes</button>
+                  <button type="button" class="chip-btn hidden" data-cloud-mot-opt="showVector">Trail &amp; Arrow</button>
+                </div>
+                <div class="slider-item">
+                  <div class="slider-head">
+                    <span>Detection Sensitivity</span>
+                    <strong id="cloudMotSensVal">55%</strong>
+                  </div>
+                  <input type="range" min="10" max="100" step="5" value="55" id="cloudMotSens" />
+                </div>
+                <div class="meter-bar"><div class="meter-fill motion" id="cloudMotionMeter"></div></div>
+              </div>
+
+              <div class="section-card">
+                <div class="section-card-head">
+                  <span>Playback Motion Amplification</span>
+                  <div class="amp-head-actions">
+                    <div class="amp-res-toggle" role="group" aria-label="Playback amplification resolution" title="SD = Fast CPU (252p) · HD = Sharp Native Resolution (WebGL GPU)">
+                      <button type="button" class="amp-res-btn" data-cloud-amp-quality="sd">SD</button>
+                      <button type="button" class="amp-res-btn active" data-cloud-amp-quality="hd">HD</button>
+                    </div>
+                    <button type="button" class="chip-btn" id="btnCloudAmpReset">Reset</button>
+                    <button type="button" class="chip-btn" id="btnCloudAmpPane">Enable Amplify</button>
+                  </div>
+                </div>
+                <div class="ptz-row">
+                  <button type="button" class="chip-btn active-purple" data-cloud-amp-mode="phase" title="MIT Riesz Pyramid Phase-Based Magnification (Fourier shift theorem — shifts spatial phase only)">✨ Phase-Based (Riesz)</button>
+                  <button type="button" class="chip-btn" data-cloud-amp-mode="warp" title="Sub-pixel displacement field + bilinear pixel warp">🌊 Motion Warp</button>
+                  <button type="button" class="chip-btn" data-cloud-amp-mode="vibration" title="Highlight micro-vibrations as a glowing displacement heat overlay">🔬 Vibration Map</button>
+                  <button type="button" class="chip-btn active hidden" id="btnCloudVibDim" title="Toggle dark dimmed background in Vibration Map mode">🌑 Dark Overlay</button>
+                </div>
+                <div class="sliders-grid">
+                  <div class="slider-item">
+                    <div class="slider-head">
+                      <span>Amplification Strength</span>
+                      <strong id="cloudAmpStrengthVal">7×</strong>
+                    </div>
+                    <input type="range" min="1" max="50" step="1" value="7" id="cloudAmpStrength" />
+                  </div>
+                  <div class="slider-item">
+                    <div class="slider-head">
+                      <span>Frequency Speed</span>
+                      <strong id="cloudAmpSpeedVal">45% (Med)</strong>
+                    </div>
+                    <input type="range" min="10" max="95" step="5" value="45" id="cloudAmpSpeed" />
+                  </div>
+                  <div class="slider-item">
+                    <div class="slider-head">
+                      <span>Noise Gate</span>
+                      <strong id="cloudAmpNoiseGateVal">5</strong>
+                    </div>
+                    <input type="range" min="0" max="25" step="1" value="5" id="cloudAmpNoiseGate" />
+                  </div>
+                  <div class="slider-item">
+                    <div class="slider-head">
+                      <span>Spatial Smooth</span>
+                      <strong id="cloudAmpSmoothVal">High</strong>
+                    </div>
+                    <input type="range" min="0" max="2" step="1" value="2" id="cloudAmpSmooth" />
+                  </div>
+                </div>
+                <div class="amp-calib-row">
+                  <span class="amp-calib-readout">Peak ΔX: <strong id="cloudAmpDisp">0.00 px · 0 µm</strong></span>
+                  <div class="amp-calib-inputs" title="ΔX_real = Δx_pixel · (p · D / f)">
+                    <label>p <input type="number" step="0.1" min="0.5" max="20" value="2.8" id="cloudAmpPitch" /> µm</label>
+                    <label>D <input type="number" step="0.1" min="0.1" max="200" value="3.0" id="cloudAmpDist" /> m</label>
+                    <label>f <input type="number" step="0.1" min="1" max="100" value="3.6" id="cloudAmpFocal" /> mm</label>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -399,7 +554,17 @@
           </div>
         </div>
       </div>
-    </div>
+  </div>
+
+  <!-- Minimized Cameras Floating Taskbar (only visible when Vertical Tabs is hidden and cameras are minimized) -->
+  <div class="minimized-dock hidden" id="minimizedDock"></div>
+
+  <!-- Minimized Cloud Playback Floating Dock Pill -->
+  <div class="cloud-mini-bar hidden" id="cloudMiniBar">
+    <span class="cloud-mini-dot"></span>
+    <span class="cloud-mini-title" id="cloudMiniTitle">☁️ Cloud Playback</span>
+    <button type="button" class="chip-btn active" id="btnCloudRestore" title="Restore Cloud Playback window">▢ Restore</button>
+    <button type="button" class="win-btn close" id="btnCloudMiniClose" title="Close Cloud Playback" aria-label="Close">&times;</button>
   </div>
 
   <!-- Enlarged Motion Snapshot Lightbox (Zoom & Pan) -->

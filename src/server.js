@@ -120,6 +120,18 @@ function createAppServer({ dataDir, ffmpegPath = 'ffmpeg', autoInitStreams = tru
     res.json({ cameras: manager.listWithStatus() });
   });
 
+  app.post('/api/cameras/reorder', (req, res) => {
+    try {
+      const ids = req.body && Array.isArray(req.body.ids) ? req.body.ids : null;
+      if (!ids) return res.status(400).json({ error: 'ids array is required' });
+      const cameras = manager.reorderCameras(ids);
+      broadcastCameraList();
+      res.json({ cameras });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'Failed to reorder cameras' });
+    }
+  });
+
   app.post('/api/cameras', (req, res) => {
     try {
       const cam = manager.addCamera(req.body || {});
