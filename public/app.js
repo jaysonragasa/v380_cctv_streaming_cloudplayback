@@ -132,6 +132,7 @@ const state = {
   blobUrls: new Map(), // id -> latest MJPEG objectURL
   openControls: new Set(),
   minimizedCams: new Set(Array.isArray(loadJsonPref(STORAGE_MINIMIZED_KEY)) ? loadJsonPref(STORAGE_MINIMIZED_KEY) : []),
+  maximizedCamId: null,
   vtabsEnabled: localStorage.getItem(STORAGE_VTABS_KEY) !== '0', // Enabled by default (Windows taskbar style)
   gridLayout: 'auto',
   draggedCamId: null,
@@ -3831,6 +3832,9 @@ function saveMinimizedCams() {
 function setCameraMinimized(cameraId, minimized) {
   if (minimized) {
     state.minimizedCams.add(cameraId);
+    if (state.maximizedCamId === cameraId) {
+      state.maximizedCamId = null;
+    }
   } else {
     state.minimizedCams.delete(cameraId);
   }
@@ -3841,14 +3845,56 @@ function setCameraMinimized(cameraId, minimized) {
     card.classList.toggle('minimized', minimized);
     const btn = card.querySelector('[data-action="toggle-minimize"]');
     if (btn) {
-      btn.textContent = minimized ? '▢' : '─';
-      btn.title = minimized ? 'Restore camera window' : 'Minimize camera window';
+      btn.textContent = '─';
+      btn.title = 'Minimize camera window';
     }
   }
 
+  applyWindowMaximizeState();
   if (minimized && state.selectedCameraId === cameraId) {
     const nextVisible = Array.from(state.cameras.keys()).find((id) => !state.minimizedCams.has(id));
     selectCamera(nextVisible || null);
+  }
+  renderVerticalTabs();
+  updateMinimizedUi();
+}
+
+function applyWindowMaximizeState() {
+  if (state.maximizedCamId && (!state.cameras.has(state.maximizedCamId) || state.minimizedCams.has(state.maximizedCamId))) {
+    state.maximizedCamId = null;
+  }
+  const maxId = state.maximizedCamId;
+  for (const card of els.grid.querySelectorAll('.cam-card')) {
+    const id = card.dataset.camId;
+    const isMax = Boolean(maxId && id === maxId);
+    card.classList.toggle('maximized', isMax);
+    card.classList.toggle('max-hidden', Boolean(maxId && !isMax));
+    const maxBtn = card.querySelector('[data-action="toggle-maximize"]');
+    if (maxBtn) {
+      maxBtn.textContent = isMax ? '❐' : '▢';
+      maxBtn.title = isMax ? 'Restore window size' : 'Maximize camera window';
+      maxBtn.classList.toggle('active', isMax);
+    }
+  }
+  applyGridLayoutClass();
+}
+
+function setCameraMaximized(cameraId) {
+  const targetId = cameraId && state.cameras.has(cameraId) ? cameraId : null;
+  if (targetId && state.minimizedCams.has(targetId)) {
+    state.minimizedCams.delete(targetId);
+    saveMinimizedCams();
+    const card = els.grid.querySelector(`[data-cam-id="${targetId}"]`);
+    if (card) card.classList.remove('minimized');
+  }
+  state.maximizedCamId = targetId;
+  applyWindowMaximizeState();
+  if (targetId) {
+    selectCamera(targetId);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    requestAnimationFrame(() => applyVideoZoomTransform(targetId));
+  } else {
+    requestAnimationFrame(() => reclampAllVideoZooms());
   }
   renderVerticalTabs();
   updateMinimizedUi();
@@ -3935,7 +3981,7 @@ function updateVerticalTabAlerts(cameraId, patch) {
 }
 
 function applyGridLayoutClass() {
-  els.grid.className = `camera-grid layout-${state.gridLayout}`;
+  els.grid.className = `camera-grid layout-${state.gridLayout}${state.maximizedCamId ? ' has-maximized' : ''}`;
 }
 
 function syncVerticalTabSelection() {
@@ -4004,7 +4050,10 @@ function renderVerticalTabs() {
     `;
 
     btn.addEventListener('click', () => {
-      // Windows taskbar feel: restore if minimized, otherwise simply focus the camera in the grid (blue border)
+      // Windows taskbar feel: restore if minimized, unmaximize another maximized window so this one is visible, and focus (blue border)
+      if (state.maximizedCamId && state.maximizedCamId !== cam.id) {
+        setCameraMaximized(null);
+      }
       if (state.minimizedCams.has(cam.id)) {
         setCameraMinimized(cam.id, false);
       }
@@ -4134,8 +4183,8 @@ function syncCameras(cameraList) {
     selectCamera(firstV380 ? firstV380.id : firstAny ? firstAny.id : null);
   }
   updateSummary();
+  applyWindowMaximizeState();
   renderVerticalTabs();
-  applyGridLayoutClass();
   updateMinimizedUi();
   sendSubscriptions();
 }
@@ -4200,6 +4249,7 @@ function createCameraCard(cam) {
   const hasMic = isV380 || isWebcam;
   const isMjpeg = !isWebcam && (cam.renderMode || 'mse') === 'mjpeg';
   const isMinimized = state.minimizedCams.has(cam.id);
+  const isMaximized = state.maximizedCamId === cam.id;
   const zs = getZoomState(cam.id);
   const zoom = zs.scale;
   const vol = state.volumes.get(cam.id) ?? (isWebcam ? 0 : 80);
@@ -4223,12 +4273,12 @@ function createCameraCard(cam) {
   ).join('');
 
   const card = document.createElement('article');
-  card.className = `cam-card ${state.selectedCameraId === cam.id ? 'selected' : ''} ${isMinimized ? 'minimized' : ''}`;
+  card.className = `cam-card ${state.selectedCameraId === cam.id ? 'selected' : ''} ${isMinimized ? 'minimized' : ''} ${isMaximized ? 'maximized' : ''} ${state.maximizedCamId && !isMaximized ? 'max-hidden' : ''}`;
   card.dataset.camId = cam.id;
   card.draggable = true;
 
   card.innerHTML = `
-    <div class="cam-header" title="Drag header to reorder camera · Double-click to minimize/restore">
+    <div class="cam-header" title="Drag header to reorder camera · Double-click to maximize/restore">
       <div class="cam-header-left">
         <span class="cam-drag-handle" data-role="drag-handle" title="Drag to reorder camera">⋮⋮</span>
         <div class="cam-title-wrap">
@@ -4245,7 +4295,10 @@ function createCameraCard(cam) {
           <span class="status-dot"></span>
           <span data-role="badge-text">Idle</span>
         </div>
-        <button type="button" class="win-btn" data-action="toggle-minimize" title="${isMinimized ? 'Restore camera window' : 'Minimize camera window'}">${isMinimized ? '▢' : '─'}</button>
+        <div class="win-btn-group">
+          <button type="button" class="win-btn" data-action="toggle-minimize" title="Minimize camera window">─</button>
+          <button type="button" class="win-btn ${isMaximized ? 'active' : ''}" data-action="toggle-maximize" title="${isMaximized ? 'Restore window size' : 'Maximize camera window'}">${isMaximized ? '❐' : '▢'}</button>
+        </div>
       </div>
     </div>
 
@@ -4826,7 +4879,7 @@ function wireCardEvents(card, cameraId) {
     header.addEventListener('pointerup', () => { allowCardDrag = false; });
     header.addEventListener('dblclick', (e) => {
       if (e.target.closest('button, a, input')) return;
-      setCameraMinimized(cameraId, !state.minimizedCams.has(cameraId));
+      setCameraMaximized(state.maximizedCamId === cameraId ? null : cameraId);
     });
   }
 
@@ -5128,6 +5181,8 @@ function wireCardEvents(card, cameraId) {
 
       if (action === 'toggle-minimize') {
         setCameraMinimized(cameraId, !state.minimizedCams.has(cameraId));
+      } else if (action === 'toggle-maximize') {
+        setCameraMaximized(state.maximizedCamId === cameraId ? null : cameraId);
       } else if (action === 'toggle-run') {
         if (cam.protocol === 'webcam') {
           const wp = state.webcamPlayers.get(cameraId);
@@ -6811,6 +6866,9 @@ document.getElementById('btnAddCamera').addEventListener('click', () => openCame
 els.soundSourceBadge.addEventListener('click', () => {
   const targetId = state.topSoundCameraId;
   if (!targetId) return;
+  if (state.maximizedCamId && state.maximizedCamId !== targetId) {
+    setCameraMaximized(null);
+  }
   if (state.minimizedCams.has(targetId)) {
     setCameraMinimized(targetId, false);
   }
@@ -6857,7 +6915,8 @@ for (const btn of document.querySelectorAll('[data-layout]')) {
     for (const b of document.querySelectorAll('[data-layout]')) b.classList.remove('active');
     btn.classList.add('active');
     state.gridLayout = btn.dataset.layout;
-    applyGridLayoutClass();
+    if (state.maximizedCamId) setCameraMaximized(null);
+    else applyGridLayoutClass();
   });
 }
 
@@ -6985,12 +7044,20 @@ document.addEventListener('keydown', (e) => {
   }
 
   if (e.key === 'Escape') {
+    const anyModalOpen =
+      (cloudState.open && !cloudState.minimized && els.cloudModal.contains(document.activeElement)) ||
+      !els.cameraModal.classList.contains('hidden') ||
+      !els.discoverModal.classList.contains('hidden') ||
+      !els.motionModal.classList.contains('hidden');
     if (cloudState.open && !cloudState.minimized && els.cloudModal.contains(document.activeElement)) {
       closeCloudModal();
     }
     closeCameraModal();
     els.discoverModal.classList.add('hidden');
     els.motionModal.classList.add('hidden');
+    if (!anyModalOpen && state.maximizedCamId) {
+      setCameraMaximized(null);
+    }
     return;
   }
   if (isTypingInForm(e.target)) return;

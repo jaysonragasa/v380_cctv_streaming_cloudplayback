@@ -494,9 +494,24 @@ code {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
-/* Drag-and-drop & Windows-Style Minimized Camera Window (removed from grid, restored from Vertical Tabs / taskbar) */
-.cam-card.minimized {
+.camera-grid.has-maximized {
+  grid-template-columns: 1fr !important;
+}
+
+/* Drag-and-drop & Windows-Style Minimized / Maximized Camera Windows */
+.cam-card.minimized,
+.cam-card.max-hidden {
   display: none !important;
+}
+
+.cam-card.maximized {
+  width: 100%;
+}
+
+.cam-card.maximized .cam-stage {
+  aspect-ratio: auto;
+  height: calc(100vh - 196px);
+  min-height: 360px;
 }
 
 .minimized-dock {
@@ -582,6 +597,12 @@ code {
 .win-btn:hover {
   background: rgba(255, 255, 255, 0.12);
   color: var(--text);
+}
+
+.win-btn.active {
+  background: rgba(59, 130, 246, 0.24);
+  border-color: var(--primary);
+  color: #bfdbfe;
 }
 
 .win-btn.close:hover {
