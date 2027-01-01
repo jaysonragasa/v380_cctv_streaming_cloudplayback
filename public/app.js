@@ -9,6 +9,11 @@ const STORAGE_IMAGE_KEY = 'v380_hub_image_prefs_v1';
 const STORAGE_MOTION_KEY = 'v380_hub_motion_prefs_v1';
 const STORAGE_AMP_KEY = 'v380_hub_amp_prefs_v2';
 const STORAGE_CLOUD_FX_KEY = 'v380_hub_cloud_fx_v2';
+const STORAGE_CLOUD_ZONES_KEY = 'v380_hub_cloud_zones_v1';
+const STORAGE_TARGET_LOCK_KEY = 'v380_hub_target_lock_v1';
+const STORAGE_ANALYZE_SENS_KEY = 'v380_hub_analyze_sens_v1';
+const STORAGE_ANALYZE_MINSIZE_KEY = 'v380_hub_analyze_minsize_v1';
+const STORAGE_ANALYZE_LOCAL_ONLY_KEY = 'v380_hub_analyze_local_only_v1';
 const STORAGE_MINIMIZED_KEY = 'v380_hub_minimized_v1';
 const STORAGE_VTABS_KEY = 'v380_hub_vtabs_v1';
 
@@ -253,6 +258,59 @@ const els = {
   cloudDeviceSelect: document.getElementById('cloudDeviceSelect'),
   cloudDeviceCustom: document.getElementById('cloudDeviceCustom'),
   cloudDateSelect: document.getElementById('cloudDateSelect'),
+  btnCloudDownloadDay: document.getElementById('btnCloudDownloadDay'),
+  btnCloudDownloadAll: document.getElementById('btnCloudDownloadAll'),
+  cloudDlBanner: document.getElementById('cloudDlBanner'),
+  cloudDlTitle: document.getElementById('cloudDlTitle'),
+  cloudDlSub: document.getElementById('cloudDlSub'),
+  cloudDlFill: document.getElementById('cloudDlFill'),
+  btnCloudDlCancel: document.getElementById('btnCloudDlCancel'),
+  btnCloudDlDismiss: document.getElementById('btnCloudDlDismiss'),
+  cloudAnalyzeSens: document.getElementById('cloudAnalyzeSens'),
+  cloudAnalyzeSensVal: document.getElementById('cloudAnalyzeSensVal'),
+  cloudAnalyzeMinSize: document.getElementById('cloudAnalyzeMinSize'),
+  cloudAnalyzeMinSizeVal: document.getElementById('cloudAnalyzeMinSizeVal'),
+  btnCloudAnalyzeSelected: document.getElementById('btnCloudAnalyzeSelected'),
+  btnCloudAnalyzeDay: document.getElementById('btnCloudAnalyzeDay'),
+  btnCloudAnalyzeAll: document.getElementById('btnCloudAnalyzeAll'),
+  btnCloudLocalOnly: document.getElementById('btnCloudLocalOnly'),
+  btnCloudTargetLock: document.getElementById('btnCloudTargetLock'),
+  btnCloudEditZones: document.getElementById('btnCloudEditZones'),
+  cloudZoneBar: document.getElementById('cloudZoneBar'),
+  btnZonePresetClock: document.getElementById('btnZonePresetClock'),
+  btnCloudClearZones: document.getElementById('btnCloudClearZones'),
+  cloudZoneHint: document.getElementById('cloudZoneHint'),
+  cloudZoneOverlay: document.getElementById('cloudZoneOverlay'),
+  cloudAnBanner: document.getElementById('cloudAnBanner'),
+  cloudAnTitle: document.getElementById('cloudAnTitle'),
+  cloudAnSub: document.getElementById('cloudAnSub'),
+  cloudAnFill: document.getElementById('cloudAnFill'),
+  btnCloudAnCancel: document.getElementById('btnCloudAnCancel'),
+  btnCloudAnDismiss: document.getElementById('btnCloudAnDismiss'),
+  cloudAnalysisCanvas: document.getElementById('cloudAnalysisCanvas'),
+  btnCloudAnalysisOverlay: document.getElementById('btnCloudAnalysisOverlay'),
+  btnTrackPlayPause: document.getElementById('btnTrackPlayPause'),
+  trackTimecode: document.getElementById('trackTimecode'),
+  trackPrecisionBadge: document.getElementById('trackPrecisionBadge'),
+  trackMoveNav: document.getElementById('trackMoveNav'),
+  btnTrackPrevMove: document.getElementById('btnTrackPrevMove'),
+  btnTrackNextMove: document.getElementById('btnTrackNextMove'),
+  trackMoveCount: document.getElementById('trackMoveCount'),
+  btnTrackZoomOut: document.getElementById('btnTrackZoomOut'),
+  trackZoomSlider: document.getElementById('trackZoomSlider'),
+  btnTrackZoomIn: document.getElementById('btnTrackZoomIn'),
+  btnTrackZoomFit: document.getElementById('btnTrackZoomFit'),
+  trackZoomVal: document.getElementById('trackZoomVal'),
+  cloudTrackViewport: document.getElementById('cloudTrackViewport'),
+  cloudTrackInner: document.getElementById('cloudTrackInner'),
+  cloudTrackRuler: document.getElementById('cloudTrackRuler'),
+  cloudTrackLane: document.getElementById('cloudTrackLane'),
+  cloudTrackPlayed: document.getElementById('cloudTrackPlayed'),
+  cloudTrackWaveCanvas: document.getElementById('cloudTrackWaveCanvas'),
+  cloudTrackSegments: document.getElementById('cloudTrackSegments'),
+  cloudTrackPlayhead: document.getElementById('cloudTrackPlayhead'),
+  btnCloudSelectFiltered: document.getElementById('btnCloudSelectFiltered'),
+  btnCloudClearSelection: document.getElementById('btnCloudClearSelection'),
   cloudSummary: document.getElementById('cloudSummary'),
   cloudError: document.getElementById('cloudError'),
   cloudHourFilterLabel: document.getElementById('cloudHourFilterLabel'),
@@ -276,6 +334,13 @@ const els = {
   btnCloudAmp: document.getElementById('btnCloudAmp'),
   btnCloudAmpPane: document.getElementById('btnCloudAmpPane'),
   btnCloudFxPanel: document.getElementById('btnCloudFxPanel'),
+  btnCloudToggleFavorite: document.getElementById('btnCloudToggleFavorite'),
+  btnCloudToggleViewed: document.getElementById('btnCloudToggleViewed'),
+  btnCloudTabFavorites: document.getElementById('btnCloudTabFavorites'),
+  cloudFavScopeBar: document.getElementById('cloudFavScopeBar'),
+  cloudFavBarLabel: document.getElementById('cloudFavBarLabel'),
+  btnFavScopeCamera: document.getElementById('btnFavScopeCamera'),
+  btnFavScopeAll: document.getElementById('btnFavScopeAll'),
   cloudFxPanel: document.getElementById('cloudFxPanel'),
   cloudMotionScore: document.getElementById('cloudMotionScore'),
   cloudMotionMeter: document.getElementById('cloudMotionMeter'),
@@ -704,6 +769,7 @@ class MotionDetector {
     this.currLuma = null;
     this.smoothPrev = null;
     this.smoothCurr = null;
+    this.lastMediaTime = null;
     this.flowVx.fill(0);
     this.flowVy.fill(0);
     this.trail = [];
@@ -786,12 +852,20 @@ class MotionDetector {
     }
   }
 
-  tick() {
+  tick({ allowPaused = false } = {}) {
     const media = this.getMediaEl();
     if (!media) return;
     if (media.tagName === 'VIDEO' && (media.readyState < 2 || media.videoWidth === 0)) return;
-    if (this.playbackMode && media.tagName === 'VIDEO' && (media.paused || media.ended)) return;
+    if (this.playbackMode && media.tagName === 'VIDEO' && !allowPaused && (media.paused || media.ended)) return;
     if (media.tagName === 'IMG' && (!media.complete || media.naturalWidth === 0)) return;
+
+    if (this.playbackMode && media.tagName === 'VIDEO') {
+      const ct = media.currentTime || 0;
+      if (this.lastMediaTime !== null && Math.abs(ct - this.lastMediaTime) > 1.5) {
+        this.resetState();
+      }
+      this.lastMediaTime = ct;
+    }
 
     try {
       this.workCtx.drawImage(media, 0, 0, this.sampleW, this.sampleH);
@@ -2569,6 +2643,7 @@ class MotionAmplifier {
         this.syncCanvasVisibility(false);
       }
       this.resetState();
+      if (this.playbackMode) this.step({ allowPaused: true, force: true });
     }
   }
 
@@ -2594,8 +2669,13 @@ class MotionAmplifier {
     this.blurX = new Float32Array(gLen);
     this.blurY = new Float32Array(gLen);
     this.initialized = false;
+    this.lastMediaTime = null;
     this.smoothPeakPx = 0;
     this.lastRun = 0;
+
+    if (this.playbackMode) {
+      this.step({ allowPaused: true, force: true });
+    }
 
     const loop = (ts) => {
       this.rafId = requestAnimationFrame(loop);
@@ -2678,6 +2758,7 @@ class MotionAmplifier {
     this.smoothPeakPx = 0;
     this.lastFrameSig = null;
     this.lastFrameTs = 0;
+    this.lastMediaTime = null;
     if (this.riesz) this.riesz.reset();
     if (this.glEngine) this.glEngine.reset();
     if (this.shiftX) this.shiftX.fill(0);
@@ -2687,20 +2768,21 @@ class MotionAmplifier {
     }
   }
 
-  hasNewMediaFrame(media) {
+  hasNewMediaFrame(media, force = false) {
     // Skip duplicate identical frames on 10-15 fps CCTV streams so temporal bandpass never dilutes the motion signal!
     const now = performance.now();
     let sig = null;
     if (media.tagName === 'IMG') {
       sig = media.currentSrc || media.src || null;
     } else if (media.tagName === 'VIDEO') {
+      const ct = Number.isFinite(media.currentTime) ? media.currentTime.toFixed(3) : '0';
       if (typeof media.getVideoPlaybackQuality === 'function') {
         const q = media.getVideoPlaybackQuality();
-        if (q && q.totalVideoFrames > 0) sig = `vf:${q.totalVideoFrames}`;
+        if (q && q.totalVideoFrames > 0) sig = `vf:${q.totalVideoFrames}@${ct}`;
       }
-      if (!sig) sig = `ct:${media.currentTime.toFixed(4)}`;
+      if (!sig) sig = `ct:${ct}`;
     }
-    if (sig && sig === this.lastFrameSig && now - this.lastFrameTs < 250) {
+    if (!force && sig && sig === this.lastFrameSig && now - this.lastFrameTs < 250) {
       return false;
     }
     this.lastFrameSig = sig;
@@ -2708,14 +2790,23 @@ class MotionAmplifier {
     return true;
   }
 
-  step() {
+  step({ allowPaused = false, force = false } = {}) {
     if (!this.outCtx || !this.outImg || !this.currLuma) return;
     const media = this.getMediaEl();
     if (!media) return;
     if (media.tagName === 'VIDEO' && (media.readyState < 2 || media.videoWidth === 0)) return;
-    if (this.playbackMode && media.tagName === 'VIDEO' && (media.paused || media.ended)) return;
+    if (this.playbackMode && media.tagName === 'VIDEO' && !allowPaused && (media.paused || media.ended)) return;
     if (media.tagName === 'IMG' && (!media.complete || media.naturalWidth === 0)) return;
-    if (!this.hasNewMediaFrame(media)) return;
+    if (!this.hasNewMediaFrame(media, force)) return;
+
+    if (this.playbackMode && media.tagName === 'VIDEO') {
+      const ct = media.currentTime || 0;
+      // Smooth scrubbing (<= 1.5s step) keeps temporal amplification alive; only large time jumps reset baseline!
+      if (this.lastMediaTime !== null && Math.abs(ct - this.lastMediaTime) > 1.5) {
+        this.resetState();
+      }
+      this.lastMediaTime = ct;
+    }
 
     const nativeW = media.videoWidth || media.naturalWidth || 1280;
     const nativeH = media.videoHeight || media.naturalHeight || 720;
@@ -3647,6 +3738,14 @@ function handleJsonMessage(msg) {
     if (!els.motionModal.classList.contains('hidden')) {
       renderMotionModal();
     }
+  } else if (msg.type === 'cloud_download_status' && msg.job) {
+    handleCloudDownloadStatus(msg.job);
+  } else if (msg.type === 'cloud_clip_state' && msg.deviceId && msg.clipId) {
+    handleCloudClipStateUpdate(msg);
+  } else if (msg.type === 'cloud_analysis_status' && msg.job) {
+    handleCloudAnalysisStatus(msg.job);
+  } else if (msg.type === 'cloud_clip_analysis' && msg.deviceId && msg.clipId) {
+    handleCloudClipAnalysisUpdate(msg);
   }
 }
 
@@ -5980,15 +6079,46 @@ const cloudState = {
   dates: [],
   selectedDate: '',
   clips: [],
+  favorites: [],
+  favoritesTotalAll: 0,
+  favoritesScope: 'camera', // 'camera' | 'all'
   hourly: [],
   selectedHour: null, // null = all hours, 0..23
-  typeFilter: 'all', // 'all' | 'event' | 'cont'
+  typeFilter: 'all', // 'all' | 'event' | 'cont' | 'favorites'
+  statusFilter: 'all', // 'all' | 'unviewed' | 'viewed' | 'downloaded' | 'movement' | 'still'
   timeQuery: '',
   visibleLimit: 200,
   activeClipId: null,
+  activeClipDeviceId: '',
+  activeClipRef: null,
   playbackRate: 1,
   autoNext: true,
   playToken: 0,
+  downloadJob: null,
+  dismissedJobId: null,
+  downloadsDir: '',
+  singleDownloadingIds: new Set(),
+  selectedClipIds: new Set(),
+  analysisJob: null,
+  dismissedAnalysisJobId: null,
+  activeAnalysis: null,
+  analyzeSensitivity: (() => {
+    const raw = Number(localStorage.getItem(STORAGE_ANALYZE_SENS_KEY));
+    return Number.isFinite(raw) && raw >= 10 && raw <= 100 ? Math.round(raw / 5) * 5 : 75;
+  })(),
+  analyzeMinSize: (() => {
+    const raw = Number(localStorage.getItem(STORAGE_ANALYZE_MINSIZE_KEY));
+    return Number.isFinite(raw) && raw >= 4 && raw <= 64 ? Math.round(raw / 2) * 2 : 10;
+  })(),
+  analyzeLocalOnly: localStorage.getItem(STORAGE_ANALYZE_LOCAL_ONLY_KEY) === '1',
+  showAnalysisMarkers: localStorage.getItem(STORAGE_TARGET_LOCK_KEY) !== '0',
+  zonesByDevice: loadJsonPref(STORAGE_CLOUD_ZONES_KEY), // { [deviceId]: { mode: 'include'|'exclude', boxes: [{x,y,w,h}] } }
+  zoneEditMode: false,
+  trackZoom: 1, // 1..24x CapCut-style timeline zoom
+  trackDragging: false,
+  trackScrubPendingTime: null,
+  trackScrubRaf: null,
+  trackRenderRaf: null,
 };
 
 function setCloudError(msg) {
@@ -6008,7 +6138,16 @@ function setCloudVideoOverlay(visible, msg = '', loading = false) {
 }
 
 function updateCloudAuthUi(cfg) {
-  cloudState.config = cfg;
+  const prevDownloaded =
+    cloudState.config && Array.isArray(cloudState.config.downloadedDevices)
+      ? cloudState.config.downloadedDevices
+      : [];
+  cloudState.config = cfg
+    ? {
+        ...cfg,
+        downloadedDevices: Array.isArray(cfg.downloadedDevices) ? cfg.downloadedDevices : prevDownloaded,
+      }
+    : cfg;
   if (cfg && cfg.configured) {
     els.cloudAuthBadge.textContent = `Connected · Account #${cfg.userId}`;
     els.cloudAuthBadge.className = 'stats-pill ok';
@@ -6033,15 +6172,34 @@ function populateCloudDeviceSelect(preferredDeviceId = '') {
   const v380Cams = Array.from(state.cameras.values()).filter(
     (c) => c.protocol && c.protocol.startsWith('v380') && c.deviceId
   );
+  const downloadedDevs =
+    cloudState.config && Array.isArray(cloudState.config.downloadedDevices)
+      ? cloudState.config.downloadedDevices
+      : [];
+  const dlMap = new Map(downloadedDevs.map((d) => [String(d.deviceId), d]));
   els.cloudDeviceSelect.innerHTML = '';
 
   const seen = new Set();
   for (const cam of v380Cams) {
-    if (seen.has(cam.deviceId)) continue;
-    seen.add(cam.deviceId);
+    const devId = String(cam.deviceId).replace(/[^0-9]/g, '');
+    if (!devId || seen.has(devId)) continue;
+    seen.add(devId);
+    const dlInfo = dlMap.get(devId);
     const opt = document.createElement('option');
-    opt.value = cam.deviceId;
-    opt.textContent = `${cam.name} (${cam.deviceId})`;
+    opt.value = devId;
+    opt.textContent = dlInfo && dlInfo.clipCount > 0
+      ? `${cam.name} (${devId}) · ${dlInfo.clipCount} saved`
+      : `${cam.name} (${devId})`;
+    els.cloudDeviceSelect.appendChild(opt);
+  }
+
+  for (const dl of downloadedDevs) {
+    const devId = String(dl.deviceId || '').replace(/[^0-9]/g, '');
+    if (!devId || seen.has(devId)) continue;
+    seen.add(devId);
+    const opt = document.createElement('option');
+    opt.value = devId;
+    opt.textContent = `Local Archive (${devId}) · ${dl.clipCount} saved`;
     els.cloudDeviceSelect.appendChild(opt);
   }
 
@@ -6050,7 +6208,8 @@ function populateCloudDeviceSelect(preferredDeviceId = '') {
   customOpt.textContent = 'Other Device ID...';
   els.cloudDeviceSelect.appendChild(customOpt);
 
-  const desired = preferredDeviceId || cloudState.deviceId || (v380Cams[0] ? v380Cams[0].deviceId : '');
+  const firstId = seen.size > 0 ? Array.from(seen)[0] : '';
+  const desired = String(preferredDeviceId || cloudState.deviceId || firstId).replace(/[^0-9]/g, '');
   if (desired && seen.has(desired)) {
     els.cloudDeviceSelect.value = desired;
     els.cloudDeviceCustom.classList.add('hidden');
@@ -6060,10 +6219,10 @@ function populateCloudDeviceSelect(preferredDeviceId = '') {
     els.cloudDeviceCustom.value = desired;
     els.cloudDeviceCustom.classList.remove('hidden');
     cloudState.deviceId = desired;
-  } else if (v380Cams.length > 0) {
-    els.cloudDeviceSelect.value = v380Cams[0].deviceId;
+  } else if (firstId) {
+    els.cloudDeviceSelect.value = firstId;
     els.cloudDeviceCustom.classList.add('hidden');
-    cloudState.deviceId = v380Cams[0].deviceId;
+    cloudState.deviceId = firstId;
   } else {
     els.cloudDeviceSelect.value = '__custom__';
     els.cloudDeviceCustom.classList.remove('hidden');
@@ -6078,9 +6237,37 @@ function getActiveCloudDeviceId() {
   return els.cloudDeviceSelect.value.trim().replace(/[^0-9]/g, '');
 }
 
+function getClipDeviceId(clip) {
+  return String((clip && clip.deviceId) || getActiveCloudDeviceId() || '').replace(/[^0-9]/g, '');
+}
+
+function getCameraDisplayName(deviceId) {
+  const dev = String(deviceId || '').replace(/[^0-9]/g, '');
+  for (const cam of state.cameras.values()) {
+    if (String(cam.deviceId || '').replace(/[^0-9]/g, '') === dev) {
+      return cam.name;
+    }
+  }
+  return dev ? `Cam ${dev}` : 'Camera';
+}
+
+function findActiveCloudClip() {
+  if (!cloudState.activeClipId) return null;
+  const activeDev = cloudState.activeClipDeviceId || getActiveCloudDeviceId();
+  const match = (c) =>
+    c.id === cloudState.activeClipId &&
+    (!activeDev || getClipDeviceId(c) === String(activeDev));
+  return (
+    cloudState.clips.find(match) ||
+    cloudState.favorites.find(match) ||
+    (cloudState.activeClipRef && cloudState.activeClipRef.id === cloudState.activeClipId ? cloudState.activeClipRef : null)
+  );
+}
+
 function getFilteredCloudClips() {
-  let list = cloudState.clips;
-  if (cloudState.selectedHour !== null) {
+  const isFavTab = cloudState.typeFilter === 'favorites';
+  let list = isFavTab ? cloudState.favorites : cloudState.clips;
+  if (!isFavTab && cloudState.selectedHour !== null) {
     list = list.filter((c) => c.hour === cloudState.selectedHour);
   }
   if (cloudState.typeFilter === 'event') {
@@ -6088,11 +6275,1248 @@ function getFilteredCloudClips() {
   } else if (cloudState.typeFilter === 'cont') {
     list = list.filter((c) => c.recType !== 3);
   }
-  const q = cloudState.timeQuery.trim();
+  if (cloudState.statusFilter === 'unviewed') {
+    list = list.filter((c) => !c.viewed);
+  } else if (cloudState.statusFilter === 'viewed') {
+    list = list.filter((c) => Boolean(c.viewed));
+  } else if (cloudState.statusFilter === 'downloaded') {
+    list = list.filter((c) => Boolean(c.downloaded));
+  } else if (cloudState.statusFilter === 'movement') {
+    list = list.filter((c) => Boolean(c.analyzed && c.hasMovement));
+  } else if (cloudState.statusFilter === 'still') {
+    list = list.filter((c) => Boolean(c.analyzed && !c.hasMovement));
+  }
+  const q = cloudState.timeQuery.trim().toLowerCase();
   if (q) {
-    list = list.filter((c) => c.timeLabel.includes(q));
+    list = list.filter((c) => {
+      if (String(c.timeLabel || '').toLowerCase().includes(q)) return true;
+      if (isFavTab && String(c.date || '').toLowerCase().includes(q)) return true;
+      if (isFavTab && cloudState.favoritesScope === 'all' && getCameraDisplayName(c.deviceId).toLowerCase().includes(q)) return true;
+      return false;
+    });
   }
   return list;
+}
+
+function updateFavoritesTabUi() {
+  const isFavTab = cloudState.typeFilter === 'favorites';
+  const count = cloudState.favoritesScope === 'all'
+    ? cloudState.favoritesTotalAll
+    : cloudState.favorites.length;
+  if (els.btnCloudTabFavorites) {
+    els.btnCloudTabFavorites.textContent = count > 0 ? `★ Favorites (${count})` : '★ Favorites';
+  }
+  if (els.cloudFavScopeBar) {
+    els.cloudFavScopeBar.classList.toggle('hidden', !isFavTab);
+  }
+  if (els.btnFavScopeCamera) {
+    els.btnFavScopeCamera.classList.toggle('active', cloudState.favoritesScope === 'camera');
+  }
+  if (els.btnFavScopeAll) {
+    els.btnFavScopeAll.classList.toggle('active', cloudState.favoritesScope === 'all');
+    els.btnFavScopeAll.textContent =
+      cloudState.favoritesTotalAll > 0 ? `All Cameras (${cloudState.favoritesTotalAll})` : 'All Cameras';
+  }
+  if (els.cloudFavBarLabel) {
+    els.cloudFavBarLabel.textContent =
+      cloudState.favoritesScope === 'all'
+        ? `${cloudState.favorites.length} bookmarked clip(s) across all cameras`
+        : `${cloudState.favorites.length} bookmarked clip(s) for this camera`;
+  }
+  if (els.cloudTimeSearch) {
+    els.cloudTimeSearch.placeholder = isFavTab
+      ? 'Filter favorites (date, time, camera...)'
+      : 'Jump time (e.g. 19:30)';
+  }
+}
+
+async function loadCloudFavorites() {
+  const activeDev = getActiveCloudDeviceId();
+  const qs =
+    cloudState.favoritesScope === 'camera' && activeDev
+      ? `?deviceId=${encodeURIComponent(activeDev)}`
+      : '';
+  try {
+    const data = await api(`/api/cloud/favorites${qs}`);
+    cloudState.favorites = Array.isArray(data.clips) ? data.clips : [];
+    cloudState.favoritesTotalAll = Number(data.totalAllCameras) || cloudState.favorites.length;
+    updateFavoritesTabUi();
+    if (cloudState.typeFilter === 'favorites') {
+      renderCloudClipList();
+      updateCloudSelectionButtons();
+    }
+    syncCloudFavoriteToggleBtn();
+  } catch {
+    // ignore transient errors
+  }
+}
+
+function formatCloudDateOptionLabel(dObj) {
+  if (!dObj || !dObj.date) return '';
+  const cnt = Number(dObj.downloadedCount) || 0;
+  if (dObj.localOnly) {
+    return `${dObj.date} (${cnt} saved · local)`;
+  }
+  return cnt > 0 ? `${dObj.date} (${cnt} saved)` : dObj.date;
+}
+
+function updateCloudSummaryText() {
+  if (!cloudState.selectedDate) return;
+  const total = cloudState.clips.length;
+  const evtCount = cloudState.clips.filter((c) => c.recType === 3).length;
+  const dlCount = cloudState.clips.filter((c) => c.downloaded).length;
+  const viewedCount = cloudState.clips.filter((c) => c.viewed).length;
+  const moveCount = cloudState.clips.filter((c) => c.analyzed && c.hasMovement).length;
+  const dObj = cloudState.dates.find((d) => d.date === cloudState.selectedDate);
+  const parts = [`${total} clips on ${cloudState.selectedDate}`, `${evtCount} motion`, `${dlCount} saved`, `${viewedCount} viewed`];
+  if (moveCount > 0) parts.push(`${moveCount} with movement`);
+  if (dObj && dObj.localOnly) parts.push('Local Archive');
+  els.cloudSummary.textContent = parts.join(' · ');
+}
+
+function updateCloudDateSelectOptionCount(dateStr, delta = 0) {
+  if (!dateStr || !els.cloudDateSelect) return;
+  const dObj = cloudState.dates.find((d) => d.date === dateStr);
+  if (dObj && delta !== 0) {
+    dObj.downloadedCount = Math.max(0, (dObj.downloadedCount || 0) + delta);
+  }
+  for (const opt of els.cloudDateSelect.options) {
+    if (opt.value === dateStr) {
+      opt.textContent = dObj ? formatCloudDateOptionLabel(dObj) : dateStr;
+    }
+  }
+}
+
+function syncCloudViewedToggleBtn() {
+  if (!els.btnCloudToggleViewed) return;
+  const clip = findActiveCloudClip();
+  if (!clip) {
+    els.btnCloudToggleViewed.classList.add('hidden');
+    return;
+  }
+  els.btnCloudToggleViewed.classList.remove('hidden');
+  els.btnCloudToggleViewed.classList.toggle('active-green', Boolean(clip.viewed));
+  els.btnCloudToggleViewed.textContent = clip.viewed ? '👁 Viewed' : '○ Mark Viewed';
+  els.btnCloudToggleViewed.title = clip.viewed ? 'Click to mark as unviewed' : 'Click to mark as viewed';
+}
+
+function syncCloudFavoriteToggleBtn() {
+  if (!els.btnCloudToggleFavorite) return;
+  const clip = findActiveCloudClip();
+  if (!clip) {
+    els.btnCloudToggleFavorite.classList.add('hidden');
+    return;
+  }
+  els.btnCloudToggleFavorite.classList.remove('hidden');
+  els.btnCloudToggleFavorite.classList.toggle('active-amber', Boolean(clip.favorite));
+  els.btnCloudToggleFavorite.textContent = clip.favorite ? '★ Favorited' : '☆ Favorite';
+  els.btnCloudToggleFavorite.title = clip.favorite
+    ? 'Remove from Favorites'
+    : 'Bookmark / Favorite this clip for quick playback';
+}
+
+async function setCloudClipFavorite(clip, favorite) {
+  if (!clip) return;
+  const deviceId = getClipDeviceId(clip);
+  if (!deviceId) return;
+  const nextFav = Boolean(favorite);
+
+  // Optimistic update in both day clips & favorites list
+  const dayClip = cloudState.clips.find((c) => c.id === clip.id && getClipDeviceId(c) === deviceId);
+  if (dayClip) dayClip.favorite = nextFav;
+  clip.favorite = nextFav;
+  if (cloudState.activeClipRef && cloudState.activeClipRef.id === clip.id && cloudState.activeClipDeviceId === deviceId) {
+    cloudState.activeClipRef.favorite = nextFav;
+  }
+
+  const favIdx = cloudState.favorites.findIndex((c) => c.id === clip.id && getClipDeviceId(c) === deviceId);
+  if (nextFav) {
+    if (favIdx === -1) {
+      if (cloudState.favoritesScope === 'all' || deviceId === getActiveCloudDeviceId()) {
+        cloudState.favorites.unshift({ ...clip, deviceId, favorite: true, favoritedAt: Date.now() });
+      }
+      cloudState.favoritesTotalAll += 1;
+    } else {
+      cloudState.favorites[favIdx].favorite = true;
+    }
+  } else {
+    if (favIdx !== -1) {
+      cloudState.favorites.splice(favIdx, 1);
+      cloudState.favoritesTotalAll = Math.max(0, cloudState.favoritesTotalAll - 1);
+    }
+  }
+
+  updateFavoritesTabUi();
+  syncCloudFavoriteToggleBtn();
+  if (cloudState.typeFilter === 'favorites') {
+    renderCloudClipList();
+  } else {
+    const row = els.cloudClipList.querySelector(`.cloud-clip-row[data-clip-id="${clip.id}"][data-device-id="${deviceId}"]`)
+      || els.cloudClipList.querySelector(`.cloud-clip-row[data-clip-id="${clip.id}"]`);
+    if (row) renderClipRowBadges(row, dayClip || clip);
+  }
+
+  try {
+    await api(`/api/cloud/${encodeURIComponent(deviceId)}/clips/${clip.id}/favorite`, {
+      method: 'POST',
+      body: JSON.stringify({
+        favorite: nextFav,
+        clip: {
+          date: clip.date || cloudState.selectedDate || '',
+          timeLabel: clip.timeLabel || '',
+          hour: clip.hour,
+          recTime: clip.recTime || 0,
+          durationSec: clip.durationSec || 0,
+          recType: clip.recType || 1,
+          recTypeLabel: clip.recTypeLabel || '',
+          sizeBytes: clip.sizeBytes || 0,
+          sizeLabel: clip.sizeLabel || '',
+          channel: clip.channel || 0,
+        },
+      }),
+    });
+    await loadCloudFavorites();
+  } catch (err) {
+    setCloudError(err.message);
+  }
+}
+
+function renderClipRowBadges(row, clip) {
+  const activeSet = new Set(
+    cloudState.downloadJob &&
+    (cloudState.downloadJob.status === 'downloading' || cloudState.downloadJob.status === 'scanning') &&
+    String(cloudState.downloadJob.deviceId) === String(getActiveCloudDeviceId())
+      ? cloudState.downloadJob.activeClipIds || []
+      : []
+  );
+  const activeAnSet = new Set(
+    cloudState.analysisJob &&
+    (cloudState.analysisJob.status === 'analyzing' || cloudState.analysisJob.status === 'scanning') &&
+    String(cloudState.analysisJob.deviceId) === String(getActiveCloudDeviceId())
+      ? cloudState.analysisJob.activeClipIds || []
+      : []
+  );
+  const isDownloading = activeSet.has(clip.id) || cloudState.singleDownloadingIds.has(clip.id);
+  const isAnalyzing = activeAnSet.has(clip.id);
+  row.classList.toggle('is-viewed', Boolean(clip.viewed));
+  row.classList.toggle('is-downloaded', Boolean(clip.downloaded));
+  row.classList.toggle('is-downloading', isDownloading);
+  row.classList.toggle('is-analyzing', isAnalyzing);
+  row.classList.toggle('is-favorite', Boolean(clip.favorite));
+  row.classList.toggle('has-movement', Boolean(clip.analyzed && clip.hasMovement));
+
+  const badgesEl = row.querySelector('[data-clip-badges]');
+  if (badgesEl) {
+    const parts = [];
+    if (isAnalyzing) {
+      parts.push('<span class="cloud-badge analyzing" title="Scanning video for actual movement...">🔍 Scan</span>');
+    } else if (clip.analyzed) {
+      if (clip.hasMovement) {
+        const segTxt = clip.movementCount > 1 ? ` (${clip.movementCount})` : '';
+        if (clip.slowMovement) {
+          parts.push(`<span class="cloud-badge slow-move" title="Slow/orb-like movement detected (${clip.movementCount} segment(s), peak ${clip.maxScore})">✦ Slow Move${segTxt}</span>`);
+        } else {
+          parts.push(`<span class="cloud-badge movement" title="Actual movement detected (${clip.movementCount} segment(s), peak ${clip.maxScore})">✦ Movement${segTxt}</span>`);
+        }
+      } else {
+        parts.push('<span class="cloud-badge still" title="Analyzed — no movement detected">— Still</span>');
+      }
+    }
+    if (isDownloading) {
+      parts.push('<span class="cloud-badge downloading" title="Downloading now...">⏳ DL</span>');
+    } else if (clip.downloaded) {
+      parts.push('<span class="cloud-badge saved" title="Saved locally on disk — instant offline playback">✓ Saved</span>');
+    }
+    if (clip.viewed) {
+      parts.push('<span class="cloud-badge viewed" title="Already viewed">👁 Viewed</span>');
+    }
+    badgesEl.innerHTML = parts.join('');
+  }
+
+  const favBtn = row.querySelector('[data-clip-fav]');
+  if (favBtn) {
+    favBtn.classList.toggle('is-fav', Boolean(clip.favorite));
+    favBtn.textContent = clip.favorite ? '★' : '☆';
+    favBtn.title = clip.favorite ? 'Remove from Favorites' : 'Bookmark / Add to Favorites';
+  }
+
+  const dlBtn = row.querySelector('[data-clip-dl]');
+  if (dlBtn) {
+    dlBtn.disabled = isDownloading;
+    dlBtn.classList.toggle('saved', Boolean(clip.downloaded) && !isDownloading);
+    dlBtn.textContent = isDownloading ? '⏳' : '⬇';
+    dlBtn.title = isDownloading
+      ? 'Downloading MP4...'
+      : clip.downloaded
+        ? 'Already saved locally — click to download MP4 copy to browser'
+        : 'Download MP4 (saves locally and downloads file)';
+  }
+}
+
+async function downloadSingleCloudClip(clip) {
+  const deviceId = getClipDeviceId(clip);
+  if (!deviceId || !clip) return;
+  if (cloudState.singleDownloadingIds.has(clip.id)) return;
+
+  cloudState.singleDownloadingIds.add(clip.id);
+  const row = els.cloudClipList.querySelector(`.cloud-clip-row[data-clip-id="${clip.id}"][data-device-id="${deviceId}"]`)
+    || els.cloudClipList.querySelector(`.cloud-clip-row[data-clip-id="${clip.id}"]`);
+  if (row) renderClipRowBadges(row, clip);
+  setCloudError('');
+
+  const label = `${clip.date}_${clip.timeLabel.replace(/:/g, '')}`;
+  const downloadUrl =
+    `/api/cloud/${encodeURIComponent(deviceId)}/clips/${clip.id}/video.mp4` +
+    `?recTime=${clip.recTime}&channel=${clip.channel || 0}&download=1` +
+    `&label=${encodeURIComponent(label)}&date=${encodeURIComponent(clip.date || '')}` +
+    `&time=${encodeURIComponent(clip.timeLabel || '')}&recType=${clip.recType || 1}`;
+
+  try {
+    const res = await fetch(downloadUrl);
+    if (!res.ok) {
+      let msg = `Download failed (${res.status})`;
+      try {
+        const j = await res.json();
+        if (j && j.error) msg = j.error;
+      } catch {}
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `V380_${deviceId}_${label}.mp4`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+
+    const wasDownloaded = Boolean(clip.downloaded);
+    clip.downloaded = true;
+    if (!wasDownloaded && clip.date) {
+      updateCloudDateSelectOptionCount(clip.date, 1);
+    }
+    updateCloudSummaryText();
+  } catch (err) {
+    setCloudError(err.message);
+  } finally {
+    cloudState.singleDownloadingIds.delete(clip.id);
+    const curRow = els.cloudClipList.querySelector(`.cloud-clip-row[data-clip-id="${clip.id}"]`);
+    if (curRow) renderClipRowBadges(curRow, clip);
+  }
+}
+
+async function setCloudClipViewed(deviceId, clipId, viewed = true) {
+  const dev = String(deviceId || '').replace(/[^0-9]/g, '');
+  const clip = cloudState.clips.find((c) => c.id === clipId && getClipDeviceId(c) === dev);
+  const favClip = cloudState.favorites.find((c) => c.id === clipId && getClipDeviceId(c) === dev);
+  if (clip) clip.viewed = Boolean(viewed);
+  if (favClip) favClip.viewed = Boolean(viewed);
+  if (cloudState.activeClipRef && cloudState.activeClipRef.id === clipId && cloudState.activeClipDeviceId === dev) {
+    cloudState.activeClipRef.viewed = Boolean(viewed);
+  }
+  const target = (cloudState.typeFilter === 'favorites' ? favClip : clip) || clip || favClip;
+  if (target) {
+    const row = els.cloudClipList.querySelector(`.cloud-clip-row[data-clip-id="${clipId}"][data-device-id="${dev}"]`)
+      || els.cloudClipList.querySelector(`.cloud-clip-row[data-clip-id="${clipId}"]`);
+    if (row) renderClipRowBadges(row, target);
+    updateCloudSummaryText();
+    syncCloudViewedToggleBtn();
+  }
+  try {
+    await api(`/api/cloud/${encodeURIComponent(dev)}/clips/${clipId}/viewed`, {
+      method: 'POST',
+      body: JSON.stringify({ viewed: Boolean(viewed) }),
+    });
+  } catch {
+    // ignore transient errors
+  }
+}
+
+function handleCloudClipStateUpdate(msg) {
+  const msgDev = String(msg.deviceId || '').replace(/[^0-9]/g, '');
+  const cid = Number(msg.clipId);
+  const activeDev = getActiveCloudDeviceId();
+
+  const dayClip = msgDev === activeDev ? cloudState.clips.find((c) => c.id === cid) : null;
+  const favClip = cloudState.favorites.find((c) => c.id === cid && getClipDeviceId(c) === msgDev);
+  const wasDownloaded = dayClip ? Boolean(dayClip.downloaded) : favClip ? Boolean(favClip.downloaded) : false;
+
+  for (const target of [dayClip, favClip]) {
+    if (!target) continue;
+    if (msg.downloaded !== undefined) target.downloaded = Boolean(msg.downloaded);
+    if (msg.viewed !== undefined) target.viewed = Boolean(msg.viewed);
+    if (msg.favorite !== undefined) target.favorite = Boolean(msg.favorite);
+  }
+  if (cloudState.activeClipRef && cloudState.activeClipRef.id === cid && cloudState.activeClipDeviceId === msgDev) {
+    if (msg.downloaded !== undefined) cloudState.activeClipRef.downloaded = Boolean(msg.downloaded);
+    if (msg.viewed !== undefined) cloudState.activeClipRef.viewed = Boolean(msg.viewed);
+    if (msg.favorite !== undefined) cloudState.activeClipRef.favorite = Boolean(msg.favorite);
+  }
+
+  const visibleTarget = cloudState.typeFilter === 'favorites' ? favClip : dayClip;
+  if (visibleTarget) {
+    const row = els.cloudClipList.querySelector(`.cloud-clip-row[data-clip-id="${cid}"][data-device-id="${msgDev}"]`)
+      || els.cloudClipList.querySelector(`.cloud-clip-row[data-clip-id="${cid}"]`);
+    if (row) renderClipRowBadges(row, visibleTarget);
+  }
+  updateCloudSummaryText();
+  syncCloudViewedToggleBtn();
+  syncCloudFavoriteToggleBtn();
+
+  if (msg.favorite !== undefined) {
+    loadCloudFavorites();
+  }
+  if (msg.downloaded && !wasDownloaded && msg.date && msgDev === activeDev) {
+    updateCloudDateSelectOptionCount(msg.date, 1);
+  }
+}
+
+function updateCloudDownloadButtons() {
+  const running = Boolean(
+    cloudState.downloadJob &&
+    (cloudState.downloadJob.status === 'scanning' || cloudState.downloadJob.status === 'downloading')
+  );
+  const configured = Boolean(cloudState.config && cloudState.config.configured);
+  if (els.btnCloudDownloadDay) {
+    els.btnCloudDownloadDay.disabled = running || !configured || !cloudState.selectedDate;
+  }
+  if (els.btnCloudDownloadAll) {
+    els.btnCloudDownloadAll.disabled = running || !configured || !getActiveCloudDeviceId() || cloudState.dates.length === 0;
+  }
+}
+
+function handleCloudDownloadStatus(job) {
+  cloudState.downloadJob = job || { status: 'idle' };
+  updateCloudDownloadButtons();
+
+  // Refresh active-downloading spinners on visible rows without wiping scroll position
+  const visiblePool = cloudState.typeFilter === 'favorites' ? cloudState.favorites : cloudState.clips;
+  for (const row of els.cloudClipList.querySelectorAll('.cloud-clip-row')) {
+    const cid = Number(row.dataset.clipId);
+    const dev = row.dataset.deviceId || getActiveCloudDeviceId();
+    const clip = visiblePool.find((c) => c.id === cid && (!dev || getClipDeviceId(c) === dev));
+    if (clip) renderClipRowBadges(row, clip);
+  }
+
+  if (!els.cloudDlBanner) return;
+  if (!job || job.status === 'idle' || (job.id && job.id === cloudState.dismissedJobId && job.status !== 'scanning' && job.status !== 'downloading')) {
+    els.cloudDlBanner.classList.add('hidden');
+    return;
+  }
+
+  const running = job.status === 'scanning' || job.status === 'downloading';
+  const processed = (job.completedClips || 0) + (job.skippedClips || 0) + (job.failedClips || 0);
+  const total = job.totalClips || 0;
+  const pct = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : job.status === 'completed' ? 100 : 0;
+
+  els.cloudDlBanner.classList.remove('hidden', 'done', 'error');
+  if (job.status === 'completed') els.cloudDlBanner.classList.add('done');
+  else if (job.status === 'error') els.cloudDlBanner.classList.add('error');
+
+  const scopeLabel = job.scope === 'all'
+    ? `All Dates (${job.completedDates || 0}/${job.totalDates || 0} days)`
+    : `Day ${job.targetDate || job.currentDate || ''}`;
+
+  if (job.status === 'scanning') {
+    els.cloudDlTitle.textContent = `Scanning cloud clips for ${scopeLabel}... (${total} found so far)`;
+  } else if (job.status === 'downloading') {
+    els.cloudDlTitle.textContent = job.cancelling
+      ? `Stopping download (${processed} / ${total})...`
+      : `⬇ Downloading ${scopeLabel}: ${processed} / ${total} (${pct}%)`;
+  } else if (job.status === 'completed') {
+    els.cloudDlTitle.textContent = `✓ Download Complete (${scopeLabel}): ${job.completedClips || 0} saved, ${job.skippedClips || 0} already downloaded${job.failedClips ? `, ${job.failedClips} failed` : ''}`;
+  } else if (job.status === 'cancelled') {
+    els.cloudDlTitle.textContent = `⏹ Download Stopped (${scopeLabel}): ${job.completedClips || 0} saved, ${job.skippedClips || 0} skipped (${total - processed} remaining — click Download again to resume)`;
+  } else if (job.status === 'error') {
+    els.cloudDlTitle.textContent = `Download Error: ${job.lastError || 'Unknown error'}`;
+  }
+
+  const subParts = [];
+  if (job.currentDate && running) subParts.push(`Current: ${job.currentDate}`);
+  if (job.completedClips || job.skippedClips || job.failedClips) {
+    subParts.push(`${job.completedClips || 0} new · ${job.skippedClips || 0} skipped · ${job.failedClips || 0} failed`);
+  }
+  if (job.saveDir) subParts.push(`Folder: ${job.saveDir}`);
+  els.cloudDlSub.textContent = subParts.join(' · ');
+  els.cloudDlFill.style.width = `${pct}%`;
+
+  els.btnCloudDlCancel.classList.toggle('hidden', !running);
+  els.btnCloudDlCancel.disabled = Boolean(job.cancelling);
+  els.btnCloudDlDismiss.classList.toggle('hidden', running);
+
+  if (cloudState.minimized && els.cloudMiniTitle && running) {
+    els.cloudMiniTitle.textContent = `⬇ Cloud DL ${processed}/${total || '?'} (${pct}%)`;
+  }
+}
+
+async function startBulkCloudDownload(scope) {
+  const deviceId = getActiveCloudDeviceId();
+  if (!deviceId) return;
+  if (scope === 'day' && !cloudState.selectedDate) return;
+
+  if (scope === 'all') {
+    const dayCount = cloudState.dates.length;
+    const ok = confirm(
+      `Download ALL cloud recordings across ${dayCount} available date(s) for Camera ${deviceId}?\n\nFiles will be saved under data/cloud_downloads/${deviceId}/ and any already-downloaded clips will be skipped automatically.`
+    );
+    if (!ok) return;
+  }
+
+  setCloudError('');
+  cloudState.dismissedJobId = null;
+  try {
+    const { job } = await api(`/api/cloud/${encodeURIComponent(deviceId)}/download-all`, {
+      method: 'POST',
+      body: JSON.stringify({
+        scope,
+        date: scope === 'day' ? cloudState.selectedDate : '',
+      }),
+    });
+    handleCloudDownloadStatus(job);
+  } catch (err) {
+    setCloudError(err.message);
+  }
+}
+
+// --- Analyze Video (Slow-Movement & Orb Detection) + On-Video Target Markers + CapCut Zoomable Seekbar ---
+
+function updateCloudSelectionButtons() {
+  const count = cloudState.selectedClipIds.size;
+  const running = Boolean(
+    cloudState.analysisJob &&
+    (cloudState.analysisJob.status === 'scanning' || cloudState.analysisJob.status === 'analyzing')
+  );
+  const configured = Boolean(cloudState.config && cloudState.config.configured);
+  const hasLocalDayClips = cloudState.clips.some((c) => c.downloaded) || cloudState.favorites.some((c) => c.downloaded);
+  const hasAnyLocalDates = cloudState.dates.some((d) => (d.downloadedCount || 0) > 0) || cloudState.favorites.some((c) => c.downloaded);
+  if (els.btnCloudAnalyzeSelected) {
+    const hasTarget = count > 0 || Boolean(cloudState.activeClipId);
+    els.btnCloudAnalyzeSelected.textContent = count > 0 ? `Analyze Selected (${count})` : 'Analyze Current';
+    els.btnCloudAnalyzeSelected.disabled = running || (!configured && !hasLocalDayClips) || !hasTarget;
+  }
+  if (els.btnCloudAnalyzeDay) {
+    els.btnCloudAnalyzeDay.disabled = running || (!configured && !hasLocalDayClips) || !cloudState.selectedDate;
+  }
+  if (els.btnCloudAnalyzeAll) {
+    els.btnCloudAnalyzeAll.disabled = running || (!configured && !hasAnyLocalDates) || !getActiveCloudDeviceId() || cloudState.dates.length === 0;
+  }
+  if (els.btnCloudClearSelection) {
+    els.btnCloudClearSelection.classList.toggle('hidden', count === 0);
+  }
+}
+
+function handleCloudClipAnalysisUpdate(msg) {
+  const msgDev = String(msg.deviceId || '').replace(/[^0-9]/g, '');
+  const activeDev = getActiveCloudDeviceId();
+  const cid = Number(msg.clipId);
+  const dayClip = msgDev === activeDev ? cloudState.clips.find((c) => c.id === cid) : null;
+  const favClip = cloudState.favorites.find((c) => c.id === cid && getClipDeviceId(c) === msgDev);
+  for (const clip of [dayClip, favClip]) {
+    if (!clip) continue;
+    clip.analyzed = true;
+    clip.hasMovement = Boolean(msg.hasMovement);
+    clip.slowMovement = Boolean(msg.slowMovement);
+    clip.movementCount = Number(msg.movementCount) || 0;
+    clip.maxScore = Number(msg.maxScore) || 0;
+  }
+  const visibleTarget = cloudState.typeFilter === 'favorites' ? favClip : dayClip;
+  if (visibleTarget) {
+    const row = els.cloudClipList.querySelector(`.cloud-clip-row[data-clip-id="${cid}"][data-device-id="${msgDev}"]`)
+      || els.cloudClipList.querySelector(`.cloud-clip-row[data-clip-id="${cid}"]`);
+    if (row) renderClipRowBadges(row, visibleTarget);
+    updateCloudSummaryText();
+  }
+  const playingDev = cloudState.activeClipDeviceId || activeDev;
+  if (cloudState.activeClipId === cid && playingDev === msgDev && msg.analysis) {
+    cloudState.activeAnalysis = msg.analysis;
+    renderSmartTrackMarkers();
+    refreshActiveClipRowPanel();
+  }
+}
+
+function handleCloudAnalysisStatus(job) {
+  cloudState.analysisJob = job || { status: 'idle' };
+  updateCloudSelectionButtons();
+
+  const visiblePool = cloudState.typeFilter === 'favorites' ? cloudState.favorites : cloudState.clips;
+  for (const row of els.cloudClipList.querySelectorAll('.cloud-clip-row')) {
+    const cid = Number(row.dataset.clipId);
+    const dev = row.dataset.deviceId || getActiveCloudDeviceId();
+    const clip = visiblePool.find((c) => c.id === cid && (!dev || getClipDeviceId(c) === dev));
+    if (clip) renderClipRowBadges(row, clip);
+  }
+
+  if (!els.cloudAnBanner) return;
+  if (!job || job.status === 'idle' || (job.id && job.id === cloudState.dismissedAnalysisJobId && job.status !== 'scanning' && job.status !== 'analyzing')) {
+    els.cloudAnBanner.classList.add('hidden');
+    return;
+  }
+
+  const running = job.status === 'scanning' || job.status === 'analyzing';
+  const processed = (job.analyzedClips || 0) + (job.skippedClips || 0) + (job.failedClips || 0);
+  const total = job.totalClips || 0;
+  const pct = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : job.status === 'completed' ? 100 : 0;
+
+  els.cloudAnBanner.classList.remove('hidden', 'done', 'error');
+  if (job.status === 'completed') els.cloudAnBanner.classList.add('done');
+  else if (job.status === 'error') els.cloudAnBanner.classList.add('error');
+
+  const scopeLabel =
+    job.scope === 'all'
+      ? `All Dates (${job.totalDates || 0} days)`
+      : job.scope === 'selected'
+        ? `Selected (${total} clip${total === 1 ? '' : 's'})`
+        : `Day ${job.targetDate || job.currentDate || ''}`;
+
+  const sensLabel =
+    typeof job.sensitivity === 'number'
+      ? `${job.sensitivity}%`
+      : formatAnalyzeSensitivityLabel(job.sensitivity || cloudState.analyzeSensitivity);
+
+  if (job.status === 'scanning') {
+    els.cloudAnTitle.textContent = `🔍 Preparing video list for ${scopeLabel}... (${total} clips)`;
+  } else if (job.status === 'analyzing') {
+    els.cloudAnTitle.textContent = job.cancelling
+      ? `Stopping analysis (${processed} / ${total})...`
+      : `🔍 Analyzing ${scopeLabel} (${sensLabel}): ${processed} / ${total} (${pct}%) · ${job.movementFoundClips || 0} with movement`;
+  } else if (job.status === 'completed') {
+    els.cloudAnTitle.textContent = `✓ Analysis Complete (${scopeLabel}): ${job.movementFoundClips || 0} clip(s) with movement · ${job.analyzedClips || 0} scanned, ${job.skippedClips || 0} cached`;
+  } else if (job.status === 'cancelled') {
+    els.cloudAnTitle.textContent = `⏹ Analysis Stopped (${scopeLabel}): ${processed} / ${total} checked · ${job.movementFoundClips || 0} with movement`;
+  } else if (job.status === 'error') {
+    els.cloudAnTitle.textContent = `Analysis Error: ${job.lastError || 'Unknown error'}`;
+  }
+
+  const subParts = [];
+  if (job.currentDate && running) subParts.push(`Date: ${job.currentDate}`);
+  if (job.localClips || job.cloudClips || job.localOnly) {
+    subParts.push(`💾 ${job.localClips || 0} local · ☁️ ${job.cloudClips || 0} cloud`);
+  }
+  if (job.skippedNotDownloaded) subParts.push(`${job.skippedNotDownloaded} skipped (not downloaded)`);
+  if (job.workers && running) subParts.push(`⚡ ${job.workers} workers`);
+  subParts.push(`Sensitivity: ${sensLabel}`);
+  if (job.minSize) subParts.push(`Min Size: ${job.minSize}×${job.minSize} px`);
+  if (job.failedClips) subParts.push(`${job.failedClips} failed`);
+  if (job.lastError && job.status !== 'error') subParts.push(job.lastError);
+  els.cloudAnSub.textContent = subParts.join(' · ');
+  els.cloudAnFill.style.width = `${pct}%`;
+
+  els.btnCloudAnCancel.classList.toggle('hidden', !running);
+  els.btnCloudAnCancel.disabled = Boolean(job.cancelling);
+  els.btnCloudAnDismiss.classList.toggle('hidden', running);
+}
+
+function getCloudZoneConfig(deviceId = getActiveCloudDeviceId()) {
+  const key = String(deviceId || 'default');
+  const saved = cloudState.zonesByDevice && cloudState.zonesByDevice[key];
+  if (!saved || typeof saved !== 'object') {
+    return { mode: 'include', boxes: [] };
+  }
+  return {
+    mode: saved.mode === 'exclude' ? 'exclude' : 'include',
+    boxes: Array.isArray(saved.boxes) ? saved.boxes : [],
+  };
+}
+
+function saveCloudZoneConfig(cfg, deviceId = getActiveCloudDeviceId()) {
+  const key = String(deviceId || 'default');
+  if (!cloudState.zonesByDevice || typeof cloudState.zonesByDevice !== 'object') {
+    cloudState.zonesByDevice = {};
+  }
+  cloudState.zonesByDevice[key] = {
+    mode: cfg.mode === 'exclude' ? 'exclude' : 'include',
+    boxes: (cfg.boxes || []).map((b) => ({
+      x: +Math.max(0, Math.min(1, b.x)).toFixed(4),
+      y: +Math.max(0, Math.min(1, b.y)).toFixed(4),
+      w: +Math.max(0.02, Math.min(1, b.w)).toFixed(4),
+      h: +Math.max(0.02, Math.min(1, b.h)).toFixed(4),
+    })),
+  };
+  saveJsonPref(STORAGE_CLOUD_ZONES_KEY, cloudState.zonesByDevice);
+  renderCloudZonesUi();
+}
+
+function syncTargetLockToggleUi() {
+  const on = Boolean(cloudState.showAnalysisMarkers);
+  if (els.btnCloudTargetLock) {
+    els.btnCloudTargetLock.classList.toggle('active-purple', on);
+    els.btnCloudTargetLock.classList.toggle('active', on);
+    els.btnCloudTargetLock.textContent = on ? '🎯 Target Lock: On' : '🎯 Target Lock: Off';
+  }
+  if (els.btnCloudAnalysisOverlay) {
+    els.btnCloudAnalysisOverlay.classList.toggle('active-purple', on);
+    els.btnCloudAnalysisOverlay.classList.toggle('active', on);
+    els.btnCloudAnalysisOverlay.textContent = on ? '🎯 Target Lock' : '🎯 Lock Off';
+  }
+  drawCloudAnalysisOverlay();
+}
+
+function toggleTargetLockOverlay() {
+  cloudState.showAnalysisMarkers = !cloudState.showAnalysisMarkers;
+  try {
+    localStorage.setItem(STORAGE_TARGET_LOCK_KEY, cloudState.showAnalysisMarkers ? '1' : '0');
+  } catch {}
+  syncTargetLockToggleUi();
+}
+
+function renderCloudZonesUi(previewBox = null) {
+  const cfg = getCloudZoneConfig();
+  const count = cfg.boxes.length;
+  const isExclude = cfg.mode === 'exclude';
+
+  if (els.btnCloudEditZones) {
+    els.btnCloudEditZones.classList.toggle('active', cloudState.zoneEditMode || count > 0);
+    els.btnCloudEditZones.textContent = cloudState.zoneEditMode
+      ? `✓ Done Editing (${count})`
+      : count > 0
+        ? `📐 ${isExclude ? 'Exclude' : 'Hit Boxes'} (${count})`
+        : '📐 Hit Boxes';
+  }
+
+  if (els.cloudZoneBar) {
+    els.cloudZoneBar.classList.toggle('hidden', !cloudState.zoneEditMode);
+  }
+  for (const b of document.querySelectorAll('[data-zone-mode]')) {
+    b.classList.toggle('active', b.dataset.zoneMode === cfg.mode);
+  }
+  if (els.cloudZoneHint) {
+    els.cloudZoneHint.textContent = `Drag on video to draw ${isExclude ? 'an ignore mask' : 'a hit box'} · Drag to move · Corner to resize · × to remove`;
+  }
+
+  const ov = els.cloudZoneOverlay;
+  if (!ov) return;
+  ov.classList.toggle('editing', cloudState.zoneEditMode);
+  ov.innerHTML = '';
+
+  // Hide hit box overlays whenever not in Hit Box edit mode
+  if (!cloudState.zoneEditMode) return;
+
+  cfg.boxes.forEach((box, idx) => {
+    const el = document.createElement('div');
+    el.className = `cloud-zone-box ${isExclude ? 'exclude' : ''}`;
+    el.dataset.zoneIdx = String(idx);
+    el.style.left = `${box.x * 100}%`;
+    el.style.top = `${box.y * 100}%`;
+    el.style.width = `${box.w * 100}%`;
+    el.style.height = `${box.h * 100}%`;
+    el.innerHTML = `
+      <span class="cloud-zone-label">${isExclude ? 'Ignore' : 'Zone'} ${idx + 1}</span>
+      <button type="button" class="cloud-zone-del" data-zone-del="${idx}" title="Remove box">&times;</button>
+      <span class="cloud-zone-resize" data-zone-resize="${idx}" title="Drag to resize"></span>
+    `;
+    ov.appendChild(el);
+  });
+
+  if (previewBox) {
+    const el = document.createElement('div');
+    el.className = `cloud-zone-box preview ${isExclude ? 'exclude' : ''}`;
+    el.style.left = `${previewBox.x * 100}%`;
+    el.style.top = `${previewBox.y * 100}%`;
+    el.style.width = `${previewBox.w * 100}%`;
+    el.style.height = `${previewBox.h * 100}%`;
+    ov.appendChild(el);
+  }
+}
+
+function formatAnalyzeSensitivityLabel(val) {
+  const n = Math.max(10, Math.min(100, Number(val) || 75));
+  const tier = n <= 35 ? 'Strict' : n <= 65 ? 'High' : 'Ultra';
+  return `${n}% (${tier})`;
+}
+
+function syncAnalyzeSensitivityUi() {
+  const n = Math.max(10, Math.min(100, Number(cloudState.analyzeSensitivity) || 75));
+  cloudState.analyzeSensitivity = n;
+  if (els.cloudAnalyzeSens) els.cloudAnalyzeSens.value = String(n);
+  if (els.cloudAnalyzeSensVal) els.cloudAnalyzeSensVal.textContent = formatAnalyzeSensitivityLabel(n);
+
+  const sz = Math.max(4, Math.min(64, Math.round((Number(cloudState.analyzeMinSize) || 10) / 2) * 2));
+  cloudState.analyzeMinSize = sz;
+  if (els.cloudAnalyzeMinSize) els.cloudAnalyzeMinSize.value = String(sz);
+  if (els.cloudAnalyzeMinSizeVal) els.cloudAnalyzeMinSizeVal.textContent = `${sz}×${sz} px`;
+
+  if (els.btnCloudLocalOnly) {
+    const on = Boolean(cloudState.analyzeLocalOnly);
+    els.btnCloudLocalOnly.classList.toggle('active-green', on);
+    els.btnCloudLocalOnly.classList.toggle('active', on);
+    els.btnCloudLocalOnly.textContent = on ? '💾 Local Only: On' : '💾 Local Only: Off';
+  }
+}
+
+async function startCloudVideoAnalysis(scope) {
+  const deviceId = getActiveCloudDeviceId();
+  if (!deviceId) return;
+  const sensitivity = els.cloudAnalyzeSens ? Number(els.cloudAnalyzeSens.value) || 75 : cloudState.analyzeSensitivity;
+  const minSize = els.cloudAnalyzeMinSize ? Number(els.cloudAnalyzeMinSize.value) || 10 : cloudState.analyzeMinSize;
+  const configured = Boolean(cloudState.config && cloudState.config.configured);
+  const localOnly = Boolean(cloudState.analyzeLocalOnly) || !configured;
+  const zoneCfg = getCloudZoneConfig(deviceId);
+
+  let clipsPayload = [];
+  if (scope === 'selected') {
+    const ids = cloudState.selectedClipIds.size > 0
+      ? Array.from(cloudState.selectedClipIds)
+      : cloudState.activeClipId
+        ? [cloudState.activeClipId]
+        : [];
+    const lookupPool = cloudState.typeFilter === 'favorites'
+      ? [...cloudState.favorites, ...cloudState.clips]
+      : [...cloudState.clips, ...cloudState.favorites];
+    clipsPayload = ids
+      .map((id) => lookupPool.find((c) => c.id === id))
+      .filter(Boolean)
+      .map((c) => ({ id: c.id, recTime: c.recTime, channel: c.channel || 0, date: c.date, timeLabel: c.timeLabel }));
+    if (clipsPayload.length === 0) {
+      setCloudError('Select one or more clips (using the checkboxes) or open a clip first.');
+      return;
+    }
+  } else if (scope === 'day' && cloudState.clips.length > 0) {
+    // Pass already-loaded day clips directly so Analyze Day starts immediately without re-listing from cloud!
+    clipsPayload = cloudState.clips.map((c) => ({
+      id: c.id,
+      recTime: c.recTime,
+      channel: c.channel || 0,
+      date: c.date || cloudState.selectedDate,
+      timeLabel: c.timeLabel || '',
+    }));
+  } else if (scope === 'all') {
+    const zoneNote = zoneCfg.boxes.length > 0
+      ? ` using ${zoneCfg.boxes.length} ${zoneCfg.mode === 'exclude' ? 'exclude mask(s)' : 'hit box(es)'}`
+      : ' (full frame)';
+    const srcNote = localOnly
+      ? 'LOCAL ONLY (only already-downloaded MP4s on disk — zero cloud traffic)'
+      : 'locally downloaded MP4s read straight off disk; un-downloaded clips fetched from cloud';
+    const ok = confirm(
+      `Analyze ${localOnly ? 'all DOWNLOADED' : 'ALL'} recordings across ${cloudState.dates.length} date(s) for Camera ${deviceId} at ${formatAnalyzeSensitivityLabel(sensitivity)} sensitivity (Min Size ${minSize}×${minSize} px)${zoneNote}?\n\nSource: ${srcNote}.`
+    );
+    if (!ok) return;
+  }
+
+  setCloudError('');
+  cloudState.dismissedAnalysisJobId = null;
+  try {
+    const { job } = await api(`/api/cloud/${encodeURIComponent(deviceId)}/analyze`, {
+      method: 'POST',
+      body: JSON.stringify({
+        scope,
+        date: scope === 'day' ? cloudState.selectedDate : '',
+        clips: clipsPayload,
+        sensitivity,
+        minSize,
+        localOnly,
+        zones: zoneCfg.boxes,
+        zoneMode: zoneCfg.mode,
+        forceReanalyze: scope === 'selected',
+      }),
+    });
+    handleCloudAnalysisStatus(job);
+  } catch (err) {
+    setCloudError(err.message);
+  }
+}
+
+async function loadActiveClipAnalysis(deviceId, clipId, token) {
+  cloudState.activeAnalysis = null;
+  renderSmartTrackMarkers();
+  if (!deviceId || !clipId) return;
+  try {
+    const res = await api(`/api/cloud/${encodeURIComponent(deviceId)}/clips/${clipId}/analysis`);
+    if (cloudState.playToken !== token) return;
+    cloudState.activeAnalysis = res && res.analysis ? res.analysis : null;
+    renderSmartTrackMarkers();
+    refreshActiveClipRowPanel();
+  } catch {
+    // ignore
+  }
+}
+
+function formatTrackTime(sec, showCentis = true) {
+  const s = Math.max(0, Number(sec) || 0);
+  const mins = Math.floor(s / 60);
+  const rem = s - mins * 60;
+  const whole = Math.floor(rem);
+  const cs = Math.floor((rem - whole) * 100);
+  const mm = String(mins).padStart(2, '0');
+  const ss = String(whole).padStart(2, '0');
+  return showCentis ? `${mm}:${ss}.${String(cs).padStart(2, '0')}` : `${mm}:${ss}`;
+}
+
+function getEffectiveVideoDuration() {
+  const vd = els.cloudVideo ? els.cloudVideo.duration : 0;
+  if (Number.isFinite(vd) && vd > 0) return vd;
+  if (cloudState.activeAnalysis && cloudState.activeAnalysis.durationSec > 0) {
+    return cloudState.activeAnalysis.durationSec;
+  }
+  const clip = cloudState.clips.find((c) => c.id === cloudState.activeClipId);
+  return clip && clip.durationSec > 0 ? clip.durationSec : 0;
+}
+
+function seekCloudVideoSmooth(targetSec, { pauseFirst = false } = {}) {
+  const dur = getEffectiveVideoDuration();
+  if (!dur || !els.cloudVideo) return;
+  const clamped = Math.max(0, Math.min(dur, targetSec));
+  if (pauseFirst && !els.cloudVideo.paused) {
+    els.cloudVideo.pause();
+  }
+  cloudState.trackScrubPendingTime = clamped;
+  updateSmartTrackPlayhead(clamped, dur, true);
+  updateActiveRowPlaybackProgress(clamped, dur, Boolean(els.cloudVideo && !els.cloudVideo.paused));
+
+  if (!cloudState.trackScrubRaf) {
+    cloudState.trackScrubRaf = requestAnimationFrame(() => {
+      cloudState.trackScrubRaf = null;
+      if (cloudState.trackScrubPendingTime === null) return;
+      const t = cloudState.trackScrubPendingTime;
+      cloudState.trackScrubPendingTime = null;
+      try {
+        els.cloudVideo.currentTime = t;
+      } catch {}
+    });
+  }
+}
+
+function setSmartTrackZoom(nextZoom, anchorRatio = null) {
+  const z = Math.max(1, Math.min(24, Math.round(nextZoom * 2) / 2));
+  const vp = els.cloudTrackViewport;
+  const inner = els.cloudTrackInner;
+  if (!vp || !inner) return;
+
+  const dur = getEffectiveVideoDuration();
+  const curTime = els.cloudVideo ? els.cloudVideo.currentTime || 0 : 0;
+  const playRatio = dur > 0 ? Math.max(0, Math.min(1, curTime / dur)) : 0;
+  const ratio = anchorRatio !== null ? anchorRatio : playRatio;
+  const oldInnerW = inner.clientWidth || vp.clientWidth || 1;
+  const oldAnchorScreenX = ratio * oldInnerW - vp.scrollLeft;
+
+  cloudState.trackZoom = z;
+  inner.style.width = `${z * 100}%`;
+  if (els.trackZoomSlider) els.trackZoomSlider.value = String(z);
+  if (els.trackZoomVal) els.trackZoomVal.textContent = `${z.toFixed(1)}×`;
+
+  const stepSec = dur > 0 ? Math.max(0.04, Math.min(4, dur / 22) / z) : 0.5 / z;
+  if (els.trackPrecisionBadge) {
+    if (z <= 1.5) {
+      els.trackPrecisionBadge.textContent = `Fast Seek (~${stepSec.toFixed(1)}s/scroll)`;
+      els.trackPrecisionBadge.classList.remove('fine');
+    } else if (z < 8) {
+      els.trackPrecisionBadge.textContent = `Smooth (~${stepSec.toFixed(2)}s/scroll)`;
+      els.trackPrecisionBadge.classList.add('fine');
+    } else {
+      els.trackPrecisionBadge.textContent = `Frame Precision (~${stepSec.toFixed(2)}s/scroll)`;
+      els.trackPrecisionBadge.classList.add('fine');
+    }
+  }
+
+  const newInnerW = inner.clientWidth || vp.clientWidth * z;
+  const desiredScreenX =
+    oldAnchorScreenX >= 0 && oldAnchorScreenX <= vp.clientWidth
+      ? oldAnchorScreenX
+      : vp.clientWidth * 0.5;
+  vp.scrollLeft = Math.max(0, ratio * newInnerW - desiredScreenX);
+
+  renderSmartTrackRuler();
+  renderSmartTrackMarkers();
+  updateSmartTrackPlayhead(curTime, dur, false);
+}
+
+function renderSmartTrackRuler() {
+  if (!els.cloudTrackRuler || !els.cloudTrackInner) return;
+  const dur = getEffectiveVideoDuration();
+  els.cloudTrackRuler.innerHTML = '';
+  if (!dur || dur <= 0) return;
+
+  const widthPx = els.cloudTrackInner.clientWidth || els.cloudTrackViewport.clientWidth || 500;
+  const pxPerSec = widthPx / dur;
+  const candidates = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60];
+  let majorStep = 10;
+  for (const c of candidates) {
+    if (c * pxPerSec >= 64) {
+      majorStep = c;
+      break;
+    }
+  }
+  const minorStep = majorStep >= 0.5 ? majorStep / 2 : majorStep;
+  const frag = document.createDocumentFragment();
+
+  for (let t = 0; t <= dur + 0.001; t += minorStep) {
+    const pct = (t / dur) * 100;
+    if (pct > 100.1) break;
+    const isMajor = Math.abs(Math.round(t / majorStep) * majorStep - t) < 0.005;
+    const el = document.createElement('div');
+    el.className = `track-tick ${isMajor ? 'major' : ''}`;
+    el.style.left = `${pct}%`;
+    if (isMajor) {
+      const lbl = document.createElement('span');
+      lbl.className = 'track-tick-lbl';
+      lbl.textContent = majorStep < 1 ? formatTrackTime(t, true).slice(0, 7) : formatTrackTime(t, false);
+      el.appendChild(lbl);
+    }
+    frag.appendChild(el);
+  }
+  els.cloudTrackRuler.appendChild(frag);
+}
+
+function renderSmartTrackMarkers() {
+  const analysis = cloudState.activeAnalysis;
+  const dur = getEffectiveVideoDuration();
+
+  const segs = analysis && Array.isArray(analysis.segments) ? analysis.segments : [];
+  if (els.trackMoveNav) {
+    els.trackMoveNav.classList.toggle('hidden', segs.length === 0);
+  }
+  if (els.trackMoveCount) {
+    els.trackMoveCount.textContent = `${segs.length} move${segs.length === 1 ? '' : 's'}`;
+  }
+
+  if (els.cloudTrackSegments) {
+    els.cloudTrackSegments.innerHTML = '';
+    if (dur > 0 && segs.length > 0) {
+      for (const seg of segs) {
+        const leftPct = Math.max(0, Math.min(100, (seg.startSec / dur) * 100));
+        const widthPct = Math.max(0.4, Math.min(100 - leftPct, ((seg.endSec - seg.startSec) / dur) * 100));
+        const band = document.createElement('div');
+        band.className = `track-move-seg ${seg.kind === 'slow' ? 'slow' : 'motion'}`;
+        band.style.left = `${leftPct}%`;
+        band.style.width = `${widthPct}%`;
+        band.title = `${seg.kind === 'slow' ? '✦ Slow / Orb Movement' : '✦ Movement'}: ${formatTrackTime(seg.startSec, true)} – ${formatTrackTime(seg.endSec, true)} (click to jump)`;
+        band.addEventListener('pointerdown', (e) => {
+          e.stopPropagation();
+          seekCloudVideoSmooth(seg.startSec);
+        });
+        els.cloudTrackSegments.appendChild(band);
+      }
+    }
+  }
+
+  const wave = els.cloudTrackWaveCanvas;
+  if (wave) {
+    const w = Math.max(200, Math.min(4096, Math.round(els.cloudTrackInner.clientWidth || 600)));
+    const h = 40;
+    wave.width = w;
+    wave.height = h;
+    const ctx = wave.getContext('2d');
+    ctx.clearRect(0, 0, w, h);
+    const energy = analysis && Array.isArray(analysis.energy) ? analysis.energy : null;
+    if (energy && energy.length > 0 && dur > 0) {
+      const stepSec = analysis.energyStepSec || 0.5;
+      for (let i = 0; i < energy.length; i++) {
+        const v = energy[i];
+        if (v <= 0) continue;
+        const x = ((i * stepSec) / dur) * w;
+        const bw = Math.max(2, (stepSec / dur) * w - 1);
+        const bh = Math.max(4, Math.min(h - 6, (v / 100) * (h - 6)));
+        ctx.fillStyle = analysis.slowMovement ? 'rgba(232, 121, 249, 0.55)' : 'rgba(251, 113, 133, 0.55)';
+        ctx.fillRect(x, h - bh, bw, bh);
+      }
+    }
+  }
+}
+
+function updateSmartTrackPlayhead(curSec, durSec, keepVisible = false) {
+  const dur = durSec || getEffectiveVideoDuration();
+  const t = Math.max(0, Number(curSec) || 0);
+  const pct = dur > 0 ? Math.max(0, Math.min(100, (t / dur) * 100)) : 0;
+
+  if (els.trackTimecode) {
+    els.trackTimecode.textContent = `${formatTrackTime(t, true)} / ${formatTrackTime(dur, true)}`;
+  }
+  if (els.cloudTrackPlayhead) {
+    els.cloudTrackPlayhead.style.left = `${pct}%`;
+  }
+  if (els.cloudTrackPlayed) {
+    els.cloudTrackPlayed.style.width = `${pct}%`;
+  }
+  if (els.btnTrackPlayPause && els.cloudVideo) {
+    els.btnTrackPlayPause.textContent = els.cloudVideo.paused ? '▶' : '⏸';
+  }
+
+  if (keepVisible && cloudState.trackZoom > 1 && els.cloudTrackViewport && els.cloudTrackInner) {
+    const vp = els.cloudTrackViewport;
+    const x = (pct / 100) * els.cloudTrackInner.clientWidth;
+    const margin = vp.clientWidth * 0.18;
+    if (x < vp.scrollLeft + margin) {
+      vp.scrollLeft = Math.max(0, x - margin);
+    } else if (x > vp.scrollLeft + vp.clientWidth - margin) {
+      vp.scrollLeft = Math.max(0, x - (vp.clientWidth - margin));
+    }
+  }
+}
+
+function drawCloudAnalysisOverlay() {
+  const canvas = els.cloudAnalysisCanvas;
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  if (canvas.width !== 960 || canvas.height !== 540) {
+    canvas.width = 960;
+    canvas.height = 540;
+  }
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  if (!cloudState.showAnalysisMarkers || !cloudState.activeAnalysis || !cloudState.activeAnalysis.hasMovement) {
+    return;
+  }
+  const frames = cloudState.activeAnalysis.frames || [];
+  if (frames.length === 0) return;
+
+  const t = els.cloudVideo ? els.cloudVideo.currentTime || 0 : 0;
+
+  let prev = null;
+  let next = null;
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    if (f.t <= t) prev = f;
+    if (f.t >= t) {
+      next = f;
+      break;
+    }
+  }
+
+  let cur = null;
+  const closeEnough = prev && next && Math.hypot(next.cx - prev.cx, next.cy - prev.cy) <= 0.35;
+  if (closeEnough && next.t - prev.t <= 0.55 && t - prev.t <= 0.35 && next.t - t <= 0.35) {
+    const span = next.t - prev.t;
+    const u = span > 0.001 ? (t - prev.t) / span : 0;
+    const lerp = (a, b) => a + (b - a) * u;
+    cur = {
+      t,
+      kind: prev.kind === 'slow' || next.kind === 'slow' ? 'slow' : 'motion',
+      score: lerp(prev.score, next.score),
+      cx: lerp(prev.cx, next.cx),
+      cy: lerp(prev.cy, next.cy),
+      x: lerp(prev.x, next.x),
+      y: lerp(prev.y, next.y),
+      w: lerp(prev.w, next.w),
+      h: lerp(prev.h, next.h),
+    };
+  } else if (prev && t - prev.t <= 0.28) {
+    cur = prev;
+  } else if (next && next.t - t <= 0.28) {
+    cur = next;
+  }
+  if (!cur) return;
+
+  const W = canvas.width;
+  const H = canvas.height;
+  const isSlow = cur.kind === 'slow';
+  const mainCol = isSlow ? '#e879f9' : '#fb7185';
+  const glowCol = isSlow ? 'rgba(232, 121, 249, 0.85)' : 'rgba(244, 63, 94, 0.85)';
+
+  // 1. Recent movement path trail (last 2.0s) so slow-drifting orbs leave a visible path
+  const trailPts = frames.filter((f) => f.t <= t && t - f.t <= 2.0);
+  if (trailPts.length >= 2) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (let i = 1; i < trailPts.length; i++) {
+      const p0 = trailPts[i - 1];
+      const p1 = trailPts[i];
+      if (Math.hypot(p1.cx - p0.cx, p1.cy - p0.cy) > 0.25) continue;
+      const alpha = Math.max(0.15, 1 - (t - p1.t) / 2.0);
+      ctx.strokeStyle = isSlow ? `rgba(232, 121, 249, ${alpha * 0.85})` : `rgba(251, 113, 133, ${alpha * 0.85})`;
+      ctx.lineWidth = 2 + alpha * 2.5;
+      ctx.beginPath();
+      ctx.moveTo(p0.cx * W, p0.cy * H);
+      ctx.lineTo(p1.cx * W, p1.cy * H);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 2. Pulsing target bracket box around exact movement location
+  const bx = cur.x * W;
+  const by = cur.y * H;
+  const bw = Math.max(36, cur.w * W);
+  const bh = Math.max(36, cur.h * H);
+  const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.008);
+  const corner = Math.min(18, bw * 0.28, bh * 0.28);
+
+  ctx.save();
+  ctx.fillStyle = isSlow ? `rgba(192, 132, 252, ${0.10 + pulse * 0.08})` : `rgba(244, 63, 94, ${0.10 + pulse * 0.08})`;
+  ctx.fillRect(bx, by, bw, bh);
+
+  ctx.strokeStyle = mainCol;
+  ctx.shadowColor = glowCol;
+  ctx.shadowBlur = 10;
+  ctx.lineWidth = 2.8;
+  ctx.beginPath();
+  ctx.moveTo(bx, by + corner); ctx.lineTo(bx, by); ctx.lineTo(bx + corner, by);
+  ctx.moveTo(bx + bw - corner, by); ctx.lineTo(bx + bw, by); ctx.lineTo(bx + bw, by + corner);
+  ctx.moveTo(bx + bw, by + bh - corner); ctx.lineTo(bx + bw, by + bh); ctx.lineTo(bx + bw - corner, by + bh);
+  ctx.moveTo(bx + corner, by + bh); ctx.lineTo(bx, by + bh); ctx.lineTo(bx, by + bh - corner);
+  ctx.stroke();
+
+  const cx = cur.cx * W;
+  const cy = cur.cy * H;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 4.5 + pulse * 1.5, 0, Math.PI * 2);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = mainCol;
+  ctx.stroke();
+
+  const label = `${isSlow ? '✦ SLOW MOVEMENT' : '✦ MOVEMENT'} · ${formatTrackTime(t, true)}`;
+  ctx.font = '700 13px system-ui, -apple-system, sans-serif';
+  const tw = ctx.measureText(label).width;
+  const pillW = tw + 16;
+  const pillH = 22;
+  const pillX = Math.max(8, Math.min(W - pillW - 8, bx));
+  const pillY = by > 30 ? by - pillH - 6 : by + bh + 6;
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = isSlow ? 'rgba(88, 28, 135, 0.88)' : 'rgba(136, 19, 55, 0.88)';
+  ctx.beginPath();
+  ctx.roundRect(pillX, pillY, pillW, pillH, 6);
+  ctx.fill();
+  ctx.strokeStyle = mainCol;
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.fillStyle = '#fdf4ff';
+  ctx.fillText(label, pillX + 8, pillY + 15);
+  ctx.restore();
+}
+
+function startCloudTrackLoop() {
+  if (cloudState.trackRenderRaf) return;
+  const tick = () => {
+    if (!cloudState.open || cloudState.minimized) {
+      cloudState.trackRenderRaf = null;
+      return;
+    }
+    cloudState.trackRenderRaf = requestAnimationFrame(tick);
+    const vid = els.cloudVideo;
+    if (vid && !cloudState.trackDragging && cloudState.trackScrubPendingTime === null) {
+      const curT = vid.currentTime || 0;
+      const effDur = getEffectiveVideoDuration();
+      updateSmartTrackPlayhead(curT, effDur, !vid.paused);
+      updateActiveRowPlaybackProgress(curT, effDur, !vid.paused);
+    }
+    drawCloudAnalysisOverlay();
+  };
+  cloudState.trackRenderRaf = requestAnimationFrame(tick);
+}
+
+function stopCloudTrackLoop() {
+  if (cloudState.trackRenderRaf) {
+    cancelAnimationFrame(cloudState.trackRenderRaf);
+    cloudState.trackRenderRaf = null;
+  }
+}
+
+function jumpToCloudMovement(direction) {
+  const segs = cloudState.activeAnalysis && cloudState.activeAnalysis.segments ? cloudState.activeAnalysis.segments : [];
+  if (segs.length === 0 || !els.cloudVideo) return;
+  const t = els.cloudVideo.currentTime || 0;
+  if (direction > 0) {
+    const next = segs.find((s) => s.startSec > t + 0.25) || segs[0];
+    seekCloudVideoSmooth(next.startSec);
+  } else {
+    let prev = null;
+    for (const s of segs) {
+      if (s.startSec < t - 0.35) prev = s;
+    }
+    seekCloudVideoSmooth((prev || segs[segs.length - 1]).startSec);
+  }
 }
 
 function renderCloudTimeline() {
@@ -6142,38 +7566,259 @@ function renderCloudTimeline() {
 
 function updateCloudNavButtons() {
   const filtered = getFilteredCloudClips();
-  const idx = filtered.findIndex((c) => c.id === cloudState.activeClipId);
+  const activeDev = cloudState.activeClipDeviceId || getActiveCloudDeviceId();
+  const idx = filtered.findIndex(
+    (c) => c.id === cloudState.activeClipId && (!activeDev || getClipDeviceId(c) === activeDev)
+  );
   // Clips are sorted newest-first: earlier in time = idx + 1, later in time = idx - 1
   els.btnCloudPrev.disabled = idx === -1 || idx >= filtered.length - 1;
   els.btnCloudNext.disabled = idx <= 0;
 }
 
+function buildActiveClipNowPanelHtml(clip) {
+  const isPlaying = Boolean(els.cloudVideo && !els.cloudVideo.paused && !els.cloudVideo.ended && els.cloudVideo.readyState >= 2);
+  const curT = els.cloudVideo ? els.cloudVideo.currentTime || 0 : 0;
+  const dur = getEffectiveVideoDuration() || clip.durationSec || 0;
+  const pct = dur > 0 ? Math.max(0, Math.min(100, (curT / dur) * 100)) : 0;
+
+  const chips = [];
+  if (clip.date) chips.push(`<span class="cloud-clip-now-chip">📅 ${escapeHtml(clip.date)}</span>`);
+  chips.push(
+    clip.downloaded
+      ? '<span class="cloud-clip-now-chip">💾 Local MP4</span>'
+      : '<span class="cloud-clip-now-chip">☁️ Cloud Stream</span>'
+  );
+  if (clip.sizeLabel) chips.push(`<span class="cloud-clip-now-chip">${escapeHtml(clip.sizeLabel)}</span>`);
+  chips.push(`<span class="cloud-clip-now-chip">#${escapeHtml(String(clip.id))}</span>`);
+  if (cloudState.playbackRate && cloudState.playbackRate !== 1) {
+    chips.push(`<span class="cloud-clip-now-chip">${cloudState.playbackRate}× speed</span>`);
+  }
+  if (typeof cloudFx !== 'undefined' && cloudFx.amp && cloudFx.amp.enabled) {
+    chips.push(`<span class="cloud-clip-now-chip fx">⚡ Amp ${cloudFx.amp.strength}×</span>`);
+  }
+  if (typeof cloudFx !== 'undefined' && cloudFx.motion && cloudFx.motion.enabled) {
+    chips.push('<span class="cloud-clip-now-chip fx">👁 Flow</span>');
+  }
+
+  let analysisChip = '<span class="cloud-clip-now-chip">Not analyzed yet</span>';
+  const an = cloudState.activeAnalysis;
+  if (an && an.hasMovement) {
+    const segs = Array.isArray(an.segments) ? an.segments : [];
+    const firstSpan = segs.length > 0
+      ? ` · ${formatTrackTime(segs[0].startSec, false)}–${formatTrackTime(segs[0].endSec, false)}`
+      : '';
+    const cnt = segs.length || an.movementCount || 1;
+    const isSlow = Boolean(an.slowMovement);
+    analysisChip = `<span class="cloud-clip-now-chip ${isSlow ? 'slow' : 'move'}">✦ ${cnt} ${isSlow ? 'slow move' : 'movement'}${cnt === 1 ? '' : 's'} (peak ${Math.round(an.maxScore || 0)})${escapeHtml(firstSpan)}</span>`;
+  } else if (an && !an.hasMovement) {
+    analysisChip = '<span class="cloud-clip-now-chip still">✓ Analyzed · No movement</span>';
+  } else if (clip.analyzed) {
+    if (clip.hasMovement) {
+      const cnt = clip.movementCount || 1;
+      analysisChip = `<span class="cloud-clip-now-chip ${clip.slowMovement ? 'slow' : 'move'}">✦ ${cnt} ${clip.slowMovement ? 'slow move' : 'movement'}${cnt === 1 ? '' : 's'} (peak ${Math.round(clip.maxScore || 0)})</span>`;
+    } else {
+      analysisChip = '<span class="cloud-clip-now-chip still">✓ Analyzed · No movement</span>';
+    }
+  }
+
+  return `
+    <div class="cloud-clip-now-row">
+      <div class="cloud-clip-now-meta">${chips.join('')}</div>
+    </div>
+    <div class="cloud-clip-now-row">
+      <div class="cloud-clip-now-meta">${analysisChip}</div>
+      <span class="cloud-clip-now-time" data-now-time>${formatTrackTime(curT, false)} / ${formatTrackTime(dur, false)}</span>
+    </div>
+    <div class="cloud-clip-now-progress">
+      <div class="cloud-clip-now-progress-fill" data-now-fill style="width:${pct.toFixed(1)}%"></div>
+    </div>
+  `;
+}
+
+function attachOrRemoveActiveRowPanel(row, clip, isActive) {
+  const pillEl = row.querySelector('[data-now-pill]');
+  const existingPanel = row.querySelector('.cloud-clip-now-panel');
+  if (isActive) {
+    const isPlaying = Boolean(els.cloudVideo && !els.cloudVideo.paused && !els.cloudVideo.ended);
+    lastActiveRowTimeStr = '';
+    lastActiveRowPct = -1;
+    lastActiveRowPlaying = isPlaying;
+    if (pillEl) {
+      pillEl.classList.remove('hidden');
+      pillEl.classList.toggle('paused', !isPlaying);
+      const txtEl = pillEl.querySelector('[data-now-pill-text]');
+      if (txtEl) txtEl.textContent = isPlaying ? 'NOW PLAYING' : 'PAUSED';
+    }
+    const panel = existingPanel || document.createElement('div');
+    panel.className = 'cloud-clip-now-panel';
+    panel.innerHTML = buildActiveClipNowPanelHtml(clip);
+    if (!existingPanel) row.appendChild(panel);
+  } else {
+    if (pillEl) pillEl.classList.add('hidden');
+    if (existingPanel) existingPanel.remove();
+  }
+}
+
+function refreshActiveClipRowPanel() {
+  const clip = findActiveCloudClip();
+  const activeDev = cloudState.activeClipDeviceId || getActiveCloudDeviceId();
+  if (!clip || !els.cloudClipList) return;
+  const row =
+    els.cloudClipList.querySelector(`.cloud-clip-row.active[data-clip-id="${clip.id}"][data-device-id="${activeDev}"]`) ||
+    els.cloudClipList.querySelector('.cloud-clip-row.active');
+  if (row) {
+    attachOrRemoveActiveRowPanel(row, clip, true);
+  }
+}
+
+let lastActiveRowTimeStr = '';
+let lastActiveRowPct = -1;
+let lastActiveRowPlaying = null;
+
+function updateActiveRowPlaybackProgress(curTime, dur, isPlaying) {
+  if (!els.cloudClipList) return;
+  const row = els.cloudClipList.querySelector('.cloud-clip-row.active');
+  if (!row) return;
+
+  if (lastActiveRowPlaying !== isPlaying) {
+    lastActiveRowPlaying = isPlaying;
+    const pillEl = row.querySelector('[data-now-pill]');
+    if (pillEl) {
+      pillEl.classList.toggle('paused', !isPlaying);
+      const txtEl = pillEl.querySelector('[data-now-pill-text]');
+      if (txtEl) txtEl.textContent = isPlaying ? 'NOW PLAYING' : 'PAUSED';
+    }
+  }
+
+  const pct = dur > 0 ? Math.max(0, Math.min(100, Math.round((curTime / dur) * 200) / 2)) : 0;
+  if (pct !== lastActiveRowPct) {
+    lastActiveRowPct = pct;
+    const fill = row.querySelector('[data-now-fill]');
+    if (fill) fill.style.width = `${pct}%`;
+  }
+
+  const timeStr = `${formatTrackTime(curTime, false)} / ${formatTrackTime(dur, false)}`;
+  if (timeStr !== lastActiveRowTimeStr) {
+    lastActiveRowTimeStr = timeStr;
+    const tEl = row.querySelector('[data-now-time]');
+    if (tEl) tEl.textContent = timeStr;
+  }
+}
+
+function scrollToActiveCloudClip() {
+  if (!cloudState.activeClipId || !els.cloudClipList) return;
+  const activeDev = cloudState.activeClipDeviceId || getActiveCloudDeviceId();
+  let row =
+    els.cloudClipList.querySelector(`.cloud-clip-row[data-clip-id="${cloudState.activeClipId}"][data-device-id="${activeDev}"]`) ||
+    els.cloudClipList.querySelector('.cloud-clip-row.active');
+
+  if (!row) {
+    const filtered = getFilteredCloudClips();
+    const idx = filtered.findIndex(
+      (c) => c.id === cloudState.activeClipId && (!activeDev || getClipDeviceId(c) === activeDev)
+    );
+    if (idx !== -1 && idx >= cloudState.visibleLimit) {
+      cloudState.visibleLimit = idx + 50;
+      renderCloudClipList();
+      row = els.cloudClipList.querySelector('.cloud-clip-row.active');
+    }
+  }
+  if (row) {
+    row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    row.classList.remove('locate-flash');
+    void row.offsetWidth;
+    row.classList.add('locate-flash');
+  }
+}
+
 function renderCloudClipList() {
+  const isFavTab = cloudState.typeFilter === 'favorites';
   const filtered = getFilteredCloudClips();
   els.cloudClipList.innerHTML = '';
+  lastActiveRowTimeStr = '';
+  lastActiveRowPct = -1;
+  lastActiveRowPlaying = null;
 
   if (filtered.length === 0) {
-    els.cloudClipList.innerHTML = `<div class="cloud-empty-list">No cloud clips match the current filter.</div>`;
+    if (isFavTab) {
+      const otherHint =
+        cloudState.favoritesScope === 'camera' && cloudState.favoritesTotalAll > 0
+          ? ` (${cloudState.favoritesTotalAll} saved on other cameras — switch to "All Cameras" above.)`
+          : '';
+      els.cloudClipList.innerHTML = `<div class="cloud-empty-list">No bookmarked clips yet. Click ☆ on any recording or in the player bar to bookmark it for playback.${escapeHtml(otherHint)}</div>`;
+    } else {
+      els.cloudClipList.innerHTML = `<div class="cloud-empty-list">No cloud clips match the current filter.</div>`;
+    }
     els.btnCloudLoadMore.classList.add('hidden');
     updateCloudNavButtons();
     return;
   }
 
+  const activeDev = cloudState.activeClipDeviceId || getActiveCloudDeviceId();
   const slice = filtered.slice(0, cloudState.visibleLimit);
   for (const clip of slice) {
-    const row = document.createElement('button');
-    row.type = 'button';
-    row.className = `cloud-clip-row ${clip.id === cloudState.activeClipId ? 'active' : ''}`;
+    const clipDev = getClipDeviceId(clip);
+    const isThisActive = clip.id === cloudState.activeClipId && (!activeDev || clipDev === activeDev);
+    const row = document.createElement('div');
+    row.setAttribute('role', 'button');
+    row.tabIndex = 0;
+    row.className = `cloud-clip-row ${isThisActive ? 'active' : ''}`;
     row.dataset.clipId = String(clip.id);
+    row.dataset.deviceId = clipDev;
     const isEvt = clip.recType === 3;
+    const isChecked = cloudState.selectedClipIds.has(clip.id);
+    const metaRight = clip.durationSec > 0
+      ? `${clip.durationSec}s${clip.sizeLabel ? ` · ${clip.sizeLabel}` : ''}`
+      : (clip.sizeLabel || 'MP4');
+    const dateTag = isFavTab && clip.date
+      ? `<span class="cloud-clip-date-tag">${escapeHtml(clip.date)}</span>`
+      : '';
+    const camTag = isFavTab && cloudState.favoritesScope === 'all'
+      ? `<span class="cloud-clip-cam-tag">${escapeHtml(getCameraDisplayName(clipDev))}</span>`
+      : '';
     row.innerHTML = `
-      <div class="cloud-clip-main">
-        <span class="cloud-clip-time">${clip.id === cloudState.activeClipId ? '▶ ' : ''}${escapeHtml(clip.timeLabel)}</span>
-        <span class="cloud-badge ${isEvt ? 'event' : 'cont'}">${isEvt ? 'Event' : 'Cont'}</span>
+      <div class="cloud-clip-row-top">
+        <div class="cloud-clip-main">
+          <input type="checkbox" class="cloud-row-check" data-clip-check ${isChecked ? 'checked' : ''} title="Select clip for Analyze Selected" aria-label="Select clip" />
+          <span class="cloud-now-pill ${isThisActive ? '' : 'hidden'}" data-now-pill><span class="cloud-now-eq"><i></i><i></i><i></i></span><span data-now-pill-text>NOW PLAYING</span></span>
+          ${camTag}
+          ${dateTag}
+          <span class="cloud-clip-time">${escapeHtml(clip.timeLabel)}</span>
+          <span class="cloud-badge ${isEvt ? 'event' : 'cont'}">${isEvt ? 'Event' : 'Cont'}</span>
+          <span class="cloud-clip-badges" data-clip-badges></span>
+        </div>
+        <div class="cloud-clip-right">
+          <span class="cloud-clip-meta-right">${escapeHtml(metaRight)}</span>
+          <button type="button" class="cloud-row-fav-btn" data-clip-fav title="Bookmark / Add to Favorites" aria-label="Favorite recording">☆</button>
+          <button type="button" class="cloud-row-dl-btn" data-clip-dl title="Download MP4" aria-label="Download recording">⬇</button>
+        </div>
       </div>
-      <span class="cloud-clip-meta-right">${clip.durationSec}s · ${escapeHtml(clip.sizeLabel || '')}</span>
     `;
+    renderClipRowBadges(row, clip);
+    if (isThisActive) {
+      attachOrRemoveActiveRowPanel(row, clip, true);
+    }
+    row.querySelector('[data-clip-check]').addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (e.target.checked) cloudState.selectedClipIds.add(clip.id);
+      else cloudState.selectedClipIds.delete(clip.id);
+      updateCloudSelectionButtons();
+    });
+    row.querySelector('[data-clip-fav]').addEventListener('click', (e) => {
+      e.stopPropagation();
+      setCloudClipFavorite(clip, !clip.favorite);
+    });
+    row.querySelector('[data-clip-dl]').addEventListener('click', (e) => {
+      e.stopPropagation();
+      downloadSingleCloudClip(clip);
+    });
     row.addEventListener('click', () => playCloudClip(clip));
+    row.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        playCloudClip(clip);
+      }
+    });
     els.cloudClipList.appendChild(row);
   }
 
@@ -6190,43 +7835,56 @@ function renderCloudClipList() {
 
 function playCloudClip(clip) {
   if (!clip) return;
-  const deviceId = getActiveCloudDeviceId();
+  const deviceId = getClipDeviceId(clip);
   if (!deviceId) return;
 
   cloudState.activeClipId = clip.id;
+  cloudState.activeClipDeviceId = deviceId;
+  cloudState.activeClipRef = clip;
   cloudState.playToken += 1;
   const myToken = cloudState.playToken;
+  lastActiveRowTimeStr = '';
+  lastActiveRowPct = -1;
+  lastActiveRowPlaying = null;
 
-  // Highlight active row without wiping scroll position if already rendered
+  // Expand active row with Now Playing card & collapse previously active row without wiping scroll position
   for (const row of els.cloudClipList.querySelectorAll('.cloud-clip-row')) {
-    const isThis = Number(row.dataset.clipId) === clip.id;
+    const isThis = Number(row.dataset.clipId) === clip.id && (!row.dataset.deviceId || row.dataset.deviceId === deviceId);
+    const wasActive = row.classList.contains('active');
     row.classList.toggle('active', isThis);
-    const tEl = row.querySelector('.cloud-clip-time');
-    if (tEl) {
-      const clean = tEl.textContent.replace(/^▶\s*/, '');
-      tEl.textContent = isThis ? `▶ ${clean}` : clean;
-    }
     if (isThis) {
+      attachOrRemoveActiveRowPanel(row, clip, true);
       row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    } else if (wasActive) {
+      attachOrRemoveActiveRowPanel(row, null, false);
     }
   }
   updateCloudNavButtons();
 
   const label = `${clip.date}_${clip.timeLabel.replace(/:/g, '')}`;
   const playUrl = `/api/cloud/${encodeURIComponent(deviceId)}/clips/${clip.id}/video.mp4?recTime=${clip.recTime}&channel=${clip.channel || 0}`;
-  const downloadUrl = `${playUrl}&download=1&label=${encodeURIComponent(label)}`;
+  const downloadUrl = `${playUrl}&download=1&label=${encodeURIComponent(label)}&date=${encodeURIComponent(clip.date || '')}&time=${encodeURIComponent(clip.timeLabel || '')}&recType=${clip.recType || 1}`;
 
-  els.cloudClipTitle.textContent = `${clip.date} · ${clip.timeLabel} (${clip.recTypeLabel})`;
-  els.cloudClipMeta.textContent = `Duration: ${clip.durationSec}s · Size: ${clip.sizeLabel || '—'} · Clip #${clip.id}`;
+  const durLabel = clip.durationSec > 0 ? `${clip.durationSec}s` : 'Saved MP4';
+  const camPrefix = deviceId !== getActiveCloudDeviceId() ? `${getCameraDisplayName(deviceId)} · ` : '';
+  els.cloudClipTitle.textContent = `📍 ${camPrefix}${clip.date} · ${clip.timeLabel} (${clip.recTypeLabel})`;
+  els.cloudClipTitle.title = 'Click to locate and scroll to this clip in the list';
+  els.cloudClipMeta.textContent = `Duration: ${durLabel} · Size: ${clip.sizeLabel || '—'} · Clip #${clip.id}${clip.downloaded ? ' · Saved Locally' : ''}`;
   if (els.cloudMiniTitle) {
     els.cloudMiniTitle.textContent = `☁️ ${clip.timeLabel} · ${clip.date}`;
   }
   els.btnCloudDownload.href = downloadUrl;
   els.btnCloudDownload.download = `V380_${deviceId}_${label}.mp4`;
   els.btnCloudDownload.classList.remove('hidden');
+  syncCloudViewedToggleBtn();
+  syncCloudFavoriteToggleBtn();
+  updateCloudSelectionButtons();
+  loadActiveClipAnalysis(deviceId, clip.id, myToken);
+  setSmartTrackZoom(1);
+  updateSmartTrackPlayhead(0, clip.durationSec || 0, false);
 
   setCloudError('');
-  setCloudVideoOverlay(true, `Fetching ${clip.timeLabel} (${clip.durationSec}s) from V380 Cloud...`, true);
+  setCloudVideoOverlay(true, clip.downloaded ? `Opening saved clip ${clip.timeLabel}...` : `Fetching ${clip.timeLabel} (${clip.durationSec}s) from V380 Cloud...`, true);
 
   els.cloudVideo.pause();
   resetCloudFxState();
@@ -6234,44 +7892,73 @@ function playCloudClip(clip) {
   els.cloudVideo.playbackRate = cloudState.playbackRate;
   els.cloudVideo.load();
 
-  const onCanPlay = () => {
-    if (cloudState.playToken !== myToken) return;
+  let readyHandled = false;
+  const onReady = () => {
+    if (readyHandled || cloudState.playToken !== myToken) return;
+    readyHandled = true;
     setCloudVideoOverlay(false);
+    if (clip.durationSec <= 0 && Number.isFinite(els.cloudVideo.duration) && els.cloudVideo.duration > 0) {
+      clip.durationSec = Math.round(els.cloudVideo.duration);
+      els.cloudClipMeta.textContent = `Duration: ${clip.durationSec}s · Size: ${clip.sizeLabel || '—'} · Clip #${clip.id}${clip.downloaded ? ' · Saved Locally' : ''}`;
+      const row = els.cloudClipList.querySelector(`.cloud-clip-row[data-clip-id="${clip.id}"]`);
+      const metaEl = row && row.querySelector('.cloud-clip-meta-right');
+      if (metaEl) {
+        metaEl.textContent = `${clip.durationSec}s${clip.sizeLabel ? ` · ${clip.sizeLabel}` : ''}`;
+      }
+      renderSmartTrackRuler();
+      renderSmartTrackMarkers();
+      updateSmartTrackPlayhead(els.cloudVideo.currentTime || 0, els.cloudVideo.duration, true);
+      refreshActiveClipRowPanel();
+    }
     els.cloudVideo.playbackRate = cloudState.playbackRate;
     els.cloudVideo.play().catch(() => {});
+    if (!clip.viewed) {
+      setCloudClipViewed(deviceId, clip.id, true);
+    }
   };
   const onError = () => {
     if (cloudState.playToken !== myToken) return;
     setCloudVideoOverlay(true, 'Failed to load this cloud clip. Your token may have expired — open Token / PCAP Setup to refresh.', false);
   };
 
-  els.cloudVideo.addEventListener('canplay', onCanPlay, { once: true });
+  els.cloudVideo.addEventListener('loadeddata', onReady, { once: true });
+  els.cloudVideo.addEventListener('canplay', onReady, { once: true });
   els.cloudVideo.addEventListener('error', onError, { once: true });
 }
 
-async function loadCloudClipsForDate(date, forceRefresh = false) {
+async function loadCloudClipsForDate(date, forceRefresh = false, parentWarning = '') {
   const deviceId = getActiveCloudDeviceId();
   if (!deviceId || !date) return;
 
   cloudState.selectedDate = date;
   cloudState.selectedHour = null;
   cloudState.visibleLimit = 200;
-  setCloudError('');
+  setCloudError(parentWarning || '');
   els.cloudSummary.textContent = `Loading clips for ${date}...`;
-  els.cloudClipList.innerHTML = `<div class="cloud-empty-list">Loading cloud clips for ${escapeHtml(date)}...</div>`;
+  els.cloudClipList.innerHTML = `<div class="cloud-empty-list">Loading recordings for ${escapeHtml(date)}...</div>`;
 
   try {
     const refreshParam = forceRefresh ? '&refresh=1' : '';
     const data = await api(`/api/cloud/${encodeURIComponent(deviceId)}/clips?date=${encodeURIComponent(date)}${refreshParam}`);
     cloudState.clips = Array.isArray(data.clips) ? data.clips : [];
     cloudState.hourly = Array.isArray(data.hourly) ? data.hourly : [];
-    const evtCount = cloudState.clips.filter((c) => c.recType === 3).length;
-    els.cloudSummary.textContent = `${cloudState.clips.length} clips on ${date} (${evtCount} motion events)`;
+    cloudState.downloadsDir = data.downloadsDir || '';
+    cloudState.selectedClipIds.clear();
+    if (data.cloudWarning || parentWarning) {
+      setCloudError(data.cloudWarning || parentWarning);
+    }
+    updateCloudSummaryText();
+    updateCloudDownloadButtons();
+    updateCloudSelectionButtons();
     renderCloudTimeline();
     renderCloudClipList();
+    syncCloudViewedToggleBtn();
+    syncCloudFavoriteToggleBtn();
   } catch (err) {
     cloudState.clips = [];
     cloudState.hourly = [];
+    updateCloudDownloadButtons();
+    updateCloudSelectionButtons();
     renderCloudTimeline();
     renderCloudClipList();
     setCloudError(err.message);
@@ -6281,51 +7968,81 @@ async function loadCloudClipsForDate(date, forceRefresh = false) {
 
 async function loadCloudDates(forceRefresh = false) {
   const deviceId = getActiveCloudDeviceId();
-  if (!cloudState.config || !cloudState.config.configured) {
-    els.cloudSetupPanel.classList.remove('hidden');
-    els.cloudSummary.textContent = 'Import a PCAP or enter your V380 Cloud token above to start.';
+  const configured = Boolean(cloudState.config && cloudState.config.configured);
+  if (!deviceId) {
+    cloudState.dates = [];
+    cloudState.selectedDate = '';
+    cloudState.clips = [];
+    cloudState.hourly = [];
+    els.cloudDateSelect.innerHTML = '<option value="">No camera selected</option>';
+    els.cloudSummary.textContent = 'Enter a numeric V380 Device ID to browse recordings.';
+    updateCloudDownloadButtons();
+    updateCloudSelectionButtons();
     renderCloudTimeline();
     renderCloudClipList();
     return;
   }
-  if (!deviceId) {
-    els.cloudSummary.textContent = 'Enter a numeric V380 Device ID to browse recordings.';
-    return;
-  }
 
+  const prevDate = forceRefresh ? cloudState.selectedDate : '';
   setCloudError('');
   els.cloudSummary.textContent = `Loading available dates for Device ${deviceId}...`;
   els.cloudDateSelect.innerHTML = '<option>Loading...</option>';
+  loadCloudFavorites();
 
   try {
-    const { dates } = await api(`/api/cloud/${encodeURIComponent(deviceId)}/dates`);
+    const { dates, cloudWarning } = await api(`/api/cloud/${encodeURIComponent(deviceId)}/dates`);
     cloudState.dates = Array.isArray(dates) ? dates : [];
     els.cloudDateSelect.innerHTML = '';
 
     if (cloudState.dates.length === 0) {
       els.cloudDateSelect.innerHTML = '<option value="">No dates found</option>';
+      cloudState.selectedDate = '';
       cloudState.clips = [];
       cloudState.hourly = [];
+      cloudState.selectedClipIds.clear();
+      updateCloudDownloadButtons();
+      updateCloudSelectionButtons();
       renderCloudTimeline();
       renderCloudClipList();
-      els.cloudSummary.textContent = `No cloud recordings found for Device ${deviceId}.`;
+      syncCloudViewedToggleBtn();
+      els.cloudSummary.textContent = `No cloud or downloaded recordings found for Device ${deviceId}.`;
+      if (cloudWarning) setCloudError(cloudWarning);
       return;
     }
 
     for (const d of cloudState.dates) {
       const opt = document.createElement('option');
       opt.value = d.date;
-      opt.textContent = d.date;
+      opt.textContent = formatCloudDateOptionLabel(d);
       els.cloudDateSelect.appendChild(opt);
     }
 
-    const chosen = cloudState.dates[0].date;
+    const chosen = prevDate && cloudState.dates.some((d) => d.date === prevDate)
+      ? prevDate
+      : cloudState.dates[0].date;
     els.cloudDateSelect.value = chosen;
-    await loadCloudClipsForDate(chosen, forceRefresh);
+    updateCloudDownloadButtons();
+    updateCloudSelectionButtons();
+    await loadCloudClipsForDate(chosen, forceRefresh, cloudWarning || '');
   } catch (err) {
-    els.cloudDateSelect.innerHTML = '<option value="">Error</option>';
-    setCloudError(err.message);
-    els.cloudSummary.textContent = 'Could not load cloud dates';
+    cloudState.dates = [];
+    cloudState.selectedDate = '';
+    cloudState.clips = [];
+    cloudState.hourly = [];
+    cloudState.selectedClipIds.clear();
+    els.cloudDateSelect.innerHTML = '<option value="">No dates</option>';
+    updateCloudDownloadButtons();
+    updateCloudSelectionButtons();
+    renderCloudTimeline();
+    renderCloudClipList();
+    syncCloudViewedToggleBtn();
+    if (!configured) {
+      els.cloudSetupPanel.classList.remove('hidden');
+      els.cloudSummary.textContent = 'No local downloads for this camera. Import a PCAP or enter your V380 Cloud token above to browse cloud recordings.';
+    } else {
+      setCloudError(err.message);
+      els.cloudSummary.textContent = 'Could not load cloud dates';
+    }
   }
 }
 
@@ -6339,25 +8056,34 @@ async function openCloudModal(preferredDeviceId = '') {
   els.cloudPcapMsg.textContent = '';
   els.cloudConfigMsg.textContent = '';
   syncCloudFxEngines();
+  startCloudTrackLoop();
 
   // If already open (just minimized) and no new device requested, simply restore instantly!
   if (alreadyOpen && (!preferredDeviceId || preferredDeviceId === cloudState.deviceId)) {
     return;
   }
 
-  populateCloudDeviceSelect(preferredDeviceId);
+  syncAnalyzeSensitivityUi();
+  syncTargetLockToggleUi();
 
   try {
-    const cfg = await api('/api/cloud/config');
+    const [cfg, dlStat, anStat] = await Promise.all([
+      api('/api/cloud/config'),
+      api('/api/cloud/downloads/status').catch(() => ({ job: null })),
+      api('/api/cloud/analysis/status').catch(() => ({ job: null })),
+    ]);
     updateCloudAuthUi(cfg);
-    els.cloudSetupPanel.classList.toggle('hidden', Boolean(cfg.configured));
-    if (cfg.configured) {
-      await loadCloudDates();
-    } else {
-      renderCloudTimeline();
-      renderCloudClipList();
-    }
+    populateCloudDeviceSelect(preferredDeviceId);
+    renderCloudZonesUi();
+    if (dlStat && dlStat.job) handleCloudDownloadStatus(dlStat.job);
+    if (anStat && anStat.job) handleCloudAnalysisStatus(anStat.job);
+
+    await loadCloudDates();
+    await loadCloudFavorites();
+    els.cloudSetupPanel.classList.toggle('hidden', Boolean(cfg.configured) || cloudState.dates.length > 0 || cloudState.favoritesTotalAll > 0);
   } catch (err) {
+    populateCloudDeviceSelect(preferredDeviceId);
+    renderCloudZonesUi();
     setCloudError(err.message);
   }
 }
@@ -6365,6 +8091,7 @@ async function openCloudModal(preferredDeviceId = '') {
 function minimizeCloudWindow() {
   if (!cloudState.open) return;
   cloudState.minimized = true;
+  stopCloudTrackLoop();
   els.cloudModal.classList.add('hidden');
   els.cloudMiniBar.classList.remove('hidden');
 }
@@ -6375,6 +8102,7 @@ function restoreCloudWindow() {
   els.cloudMiniBar.classList.add('hidden');
   els.cloudModal.classList.remove('hidden');
   syncCloudFxEngines();
+  startCloudTrackLoop();
 }
 
 function toggleMaximizeCloudWindow() {
@@ -6382,13 +8110,20 @@ function toggleMaximizeCloudWindow() {
   els.cloudModal.classList.toggle('maximized', cloudState.maximized);
   els.btnCloudMaximize.textContent = cloudState.maximized ? '❐' : '□';
   els.btnCloudMaximize.title = cloudState.maximized ? 'Restore floating window size' : 'Maximize window';
+  requestAnimationFrame(() => {
+    renderSmartTrackRuler();
+    renderSmartTrackMarkers();
+  });
 }
 
 function closeCloudModal() {
   if (!cloudState.open) return;
   cloudState.open = false;
   cloudState.minimized = false;
+  cloudState.zoneEditMode = false;
+  renderCloudZonesUi();
   cloudState.playToken += 1;
+  stopCloudTrackLoop();
   els.cloudVideo.pause();
   if (cloudMotionDetector) cloudMotionDetector.stop();
   if (cloudMotionAmplifier) cloudMotionAmplifier.stop();
@@ -6579,6 +8314,7 @@ function syncCloudFxUi() {
 
   els.cloudFxPanel.classList.toggle('hidden', !cloudFx.panelOpen);
   els.btnCloudFxPanel.classList.toggle('active', cloudFx.panelOpen);
+  refreshActiveClipRowPanel();
 }
 
 function syncCloudFxEngines() {
@@ -6699,8 +8435,18 @@ els.btnCloudAmpReset.addEventListener('click', () => {
   syncCloudFxEngines();
 });
 
-// Cleanly reset temporal baselines when scrubbing to a different timestamp in playback
-els.cloudVideo.addEventListener('seeking', resetCloudFxState);
+// Keep Motion Amplification & Optical Flow alive while manually scrubbing the seekbar (even when paused!).
+// Large time jumps (> 1.5s) auto-reset temporal baselines inside step()/tick(); clip changes reset on 'emptied'.
+function handleCloudVideoSeeked() {
+  if (!cloudState.open) return;
+  if (cloudFx.amp.enabled) {
+    cloudMotionAmplifier.step({ allowPaused: true, force: true });
+  }
+  if (cloudFx.motion.enabled) {
+    cloudMotionDetector.tick({ allowPaused: true });
+  }
+}
+els.cloudVideo.addEventListener('seeked', handleCloudVideoSeeked);
 els.cloudVideo.addEventListener('emptied', resetCloudFxState);
 syncCloudFxUi();
 
@@ -6716,6 +8462,7 @@ els.cloudDeviceSelect.addEventListener('change', () => {
   els.cloudDeviceCustom.classList.toggle('hidden', !isCustom);
   if (!isCustom) {
     cloudState.deviceId = els.cloudDeviceSelect.value;
+    renderCloudZonesUi();
     loadCloudDates();
   } else {
     els.cloudDeviceCustom.focus();
@@ -6724,6 +8471,7 @@ els.cloudDeviceSelect.addEventListener('change', () => {
 
 els.cloudDeviceCustom.addEventListener('change', () => {
   cloudState.deviceId = getActiveCloudDeviceId();
+  renderCloudZonesUi();
   if (cloudState.deviceId) loadCloudDates();
 });
 
@@ -6734,6 +8482,344 @@ els.cloudDateSelect.addEventListener('change', () => {
 });
 
 document.getElementById('btnCloudRefresh').addEventListener('click', () => loadCloudDates(true));
+els.btnCloudDownloadDay.addEventListener('click', () => startBulkCloudDownload('day'));
+els.btnCloudDownloadAll.addEventListener('click', () => startBulkCloudDownload('all'));
+els.btnCloudDlCancel.addEventListener('click', async () => {
+  try {
+    const { job } = await api('/api/cloud/downloads/cancel', { method: 'POST' });
+    handleCloudDownloadStatus(job);
+  } catch (err) {
+    setCloudError(err.message);
+  }
+});
+els.btnCloudDlDismiss.addEventListener('click', () => {
+  if (cloudState.downloadJob && cloudState.downloadJob.id) {
+    cloudState.dismissedJobId = cloudState.downloadJob.id;
+  }
+  els.cloudDlBanner.classList.add('hidden');
+});
+els.btnCloudToggleViewed.addEventListener('click', () => {
+  const clip = findActiveCloudClip();
+  if (!clip) return;
+  const deviceId = getClipDeviceId(clip);
+  if (!deviceId) return;
+  setCloudClipViewed(deviceId, clip.id, !clip.viewed);
+});
+if (els.btnCloudToggleFavorite) {
+  els.btnCloudToggleFavorite.addEventListener('click', () => {
+    const clip = findActiveCloudClip();
+    if (!clip) return;
+    setCloudClipFavorite(clip, !clip.favorite);
+  });
+}
+
+// Wire Analyze Video + On-Video Markers + Selection + CapCut-Style Smart Seekbar
+if (els.cloudAnalyzeSens) {
+  els.cloudAnalyzeSens.addEventListener('input', () => {
+    const val = Math.max(10, Math.min(100, Number(els.cloudAnalyzeSens.value) || 75));
+    cloudState.analyzeSensitivity = val;
+    try {
+      localStorage.setItem(STORAGE_ANALYZE_SENS_KEY, String(val));
+    } catch {}
+    syncAnalyzeSensitivityUi();
+  });
+}
+if (els.cloudAnalyzeMinSize) {
+  els.cloudAnalyzeMinSize.addEventListener('input', () => {
+    const sz = Math.max(4, Math.min(64, Math.round((Number(els.cloudAnalyzeMinSize.value) || 10) / 2) * 2));
+    cloudState.analyzeMinSize = sz;
+    try {
+      localStorage.setItem(STORAGE_ANALYZE_MINSIZE_KEY, String(sz));
+    } catch {}
+    syncAnalyzeSensitivityUi();
+  });
+}
+els.btnCloudAnalyzeSelected.addEventListener('click', () => startCloudVideoAnalysis('selected'));
+els.btnCloudAnalyzeDay.addEventListener('click', () => startCloudVideoAnalysis('day'));
+els.btnCloudAnalyzeAll.addEventListener('click', () => startCloudVideoAnalysis('all'));
+els.btnCloudAnCancel.addEventListener('click', async () => {
+  try {
+    const { job } = await api('/api/cloud/analysis/cancel', { method: 'POST' });
+    handleCloudAnalysisStatus(job);
+  } catch (err) {
+    setCloudError(err.message);
+  }
+});
+els.btnCloudAnDismiss.addEventListener('click', () => {
+  if (cloudState.analysisJob && cloudState.analysisJob.id) {
+    cloudState.dismissedAnalysisJobId = cloudState.analysisJob.id;
+  }
+  els.cloudAnBanner.classList.add('hidden');
+});
+els.btnCloudAnalysisOverlay.addEventListener('click', toggleTargetLockOverlay);
+els.btnCloudTargetLock.addEventListener('click', toggleTargetLockOverlay);
+if (els.btnCloudLocalOnly) {
+  els.btnCloudLocalOnly.addEventListener('click', () => {
+    cloudState.analyzeLocalOnly = !cloudState.analyzeLocalOnly;
+    try {
+      localStorage.setItem(STORAGE_ANALYZE_LOCAL_ONLY_KEY, cloudState.analyzeLocalOnly ? '1' : '0');
+    } catch {}
+    syncAnalyzeSensitivityUi();
+  });
+}
+
+els.btnCloudEditZones.addEventListener('click', () => {
+  cloudState.zoneEditMode = !cloudState.zoneEditMode;
+  renderCloudZonesUi();
+});
+
+for (const btn of document.querySelectorAll('[data-zone-mode]')) {
+  btn.addEventListener('click', () => {
+    const cfg = getCloudZoneConfig();
+    cfg.mode = btn.dataset.zoneMode === 'exclude' ? 'exclude' : 'include';
+    saveCloudZoneConfig(cfg);
+  });
+}
+
+els.btnZonePresetClock.addEventListener('click', () => {
+  const cfg = getCloudZoneConfig();
+  cfg.mode = 'exclude';
+  // Standard V380 top-right digital clock overlay strip (user can still drag/resize to fit exact font size)
+  const clockBox = { x: 0.58, y: 0.0, w: 0.42, h: 0.12 };
+  const exists = cfg.boxes.some((b) => Math.abs(b.x - clockBox.x) < 0.05 && Math.abs(b.y - clockBox.y) < 0.04);
+  if (!exists) cfg.boxes.push(clockBox);
+  saveCloudZoneConfig(cfg);
+});
+
+els.btnCloudClearZones.addEventListener('click', () => {
+  const cfg = getCloudZoneConfig();
+  cfg.boxes = [];
+  saveCloudZoneConfig(cfg);
+});
+
+// Interactive pointer drawing, moving, resizing, and deleting of Hit Boxes directly on the Cloud Playback video
+(function initCloudZoneEditor() {
+  const ov = els.cloudZoneOverlay;
+  if (!ov) return;
+
+  let action = null; // { type: 'draw'|'move'|'resize', idx, startX, startY, origBox }
+
+  const getNormPos = (e) => {
+    const r = ov.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width))),
+      y: Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height))),
+    };
+  };
+
+  ov.addEventListener('pointerdown', (e) => {
+    if (!cloudState.zoneEditMode || e.button !== 0) return;
+
+    const delBtn = e.target.closest('[data-zone-del]');
+    if (delBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const idx = Number(delBtn.dataset.zoneDel);
+      const cfg = getCloudZoneConfig();
+      cfg.boxes.splice(idx, 1);
+      saveCloudZoneConfig(cfg);
+      return;
+    }
+
+    e.preventDefault();
+    e.stopPropagation();
+    const pt = getNormPos(e);
+    const cfg = getCloudZoneConfig();
+
+    const resHandle = e.target.closest('[data-zone-resize]');
+    if (resHandle) {
+      const idx = Number(resHandle.dataset.zoneResize);
+      if (cfg.boxes[idx]) {
+        action = { type: 'resize', idx, startX: pt.x, startY: pt.y, origBox: { ...cfg.boxes[idx] } };
+        try { ov.setPointerCapture(e.pointerId); } catch {}
+        return;
+      }
+    }
+
+    const boxEl = e.target.closest('.cloud-zone-box');
+    if (boxEl && boxEl.dataset.zoneIdx !== undefined) {
+      const idx = Number(boxEl.dataset.zoneIdx);
+      if (cfg.boxes[idx]) {
+        action = { type: 'move', idx, startX: pt.x, startY: pt.y, origBox: { ...cfg.boxes[idx] } };
+        try { ov.setPointerCapture(e.pointerId); } catch {}
+        return;
+      }
+    }
+
+    action = { type: 'draw', startX: pt.x, startY: pt.y, curX: pt.x, curY: pt.y };
+    try { ov.setPointerCapture(e.pointerId); } catch {}
+  });
+
+  ov.addEventListener('pointermove', (e) => {
+    if (!action) return;
+    e.preventDefault();
+    const pt = getNormPos(e);
+
+    if (action.type === 'draw') {
+      action.curX = pt.x;
+      action.curY = pt.y;
+      const x = Math.min(action.startX, pt.x);
+      const y = Math.min(action.startY, pt.y);
+      const w = Math.abs(pt.x - action.startX);
+      const h = Math.abs(pt.y - action.startY);
+      renderCloudZonesUi({ x, y, w, h });
+    } else if (action.type === 'move') {
+      const cfg = getCloudZoneConfig();
+      const b = cfg.boxes[action.idx];
+      if (!b) return;
+      const dx = pt.x - action.startX;
+      const dy = pt.y - action.startY;
+      b.x = Math.max(0, Math.min(1 - action.origBox.w, action.origBox.x + dx));
+      b.y = Math.max(0, Math.min(1 - action.origBox.h, action.origBox.y + dy));
+      saveCloudZoneConfig(cfg);
+    } else if (action.type === 'resize') {
+      const cfg = getCloudZoneConfig();
+      const b = cfg.boxes[action.idx];
+      if (!b) return;
+      b.w = Math.max(0.04, Math.min(1 - action.origBox.x, action.origBox.w + (pt.x - action.startX)));
+      b.h = Math.max(0.04, Math.min(1 - action.origBox.y, action.origBox.h + (pt.y - action.startY)));
+      saveCloudZoneConfig(cfg);
+    }
+  });
+
+  const endZoneAction = (e) => {
+    if (!action) return;
+    if (action.type === 'draw') {
+      const x = Math.min(action.startX, action.curX);
+      const y = Math.min(action.startY, action.curY);
+      const w = Math.abs(action.curX - action.startX);
+      const h = Math.abs(action.curY - action.startY);
+      if (w >= 0.03 && h >= 0.03) {
+        const cfg = getCloudZoneConfig();
+        cfg.boxes.push({ x, y, w, h });
+        saveCloudZoneConfig(cfg);
+      } else {
+        renderCloudZonesUi();
+      }
+    }
+    action = null;
+    try { ov.releasePointerCapture(e.pointerId); } catch {}
+  };
+  ov.addEventListener('pointerup', endZoneAction);
+  ov.addEventListener('pointercancel', endZoneAction);
+})();
+els.btnCloudSelectFiltered.addEventListener('click', () => {
+  const filtered = getFilteredCloudClips();
+  const allSelected = filtered.length > 0 && filtered.every((c) => cloudState.selectedClipIds.has(c.id));
+  if (allSelected) {
+    for (const c of filtered) cloudState.selectedClipIds.delete(c.id);
+  } else {
+    for (const c of filtered) cloudState.selectedClipIds.add(c.id);
+  }
+  updateCloudSelectionButtons();
+  renderCloudClipList();
+});
+els.btnCloudClearSelection.addEventListener('click', () => {
+  cloudState.selectedClipIds.clear();
+  updateCloudSelectionButtons();
+  renderCloudClipList();
+});
+
+// CapCut Smart Seekbar wiring
+els.btnTrackPlayPause.addEventListener('click', () => {
+  if (!els.cloudVideo || !els.cloudVideo.src) return;
+  if (els.cloudVideo.paused) els.cloudVideo.play().catch(() => {});
+  else els.cloudVideo.pause();
+});
+els.btnTrackPrevMove.addEventListener('click', () => jumpToCloudMovement(-1));
+els.btnTrackNextMove.addEventListener('click', () => jumpToCloudMovement(1));
+els.btnTrackZoomOut.addEventListener('click', () => setSmartTrackZoom(cloudState.trackZoom / 1.5));
+els.btnTrackZoomIn.addEventListener('click', () => setSmartTrackZoom(cloudState.trackZoom * 1.5));
+els.btnTrackZoomFit.addEventListener('click', () => setSmartTrackZoom(1));
+els.trackZoomSlider.addEventListener('input', () => setSmartTrackZoom(Number(els.trackZoomSlider.value) || 1));
+
+els.cloudVideo.addEventListener('loadedmetadata', () => {
+  setSmartTrackZoom(cloudState.trackZoom);
+  renderSmartTrackRuler();
+  renderSmartTrackMarkers();
+  updateSmartTrackPlayhead(els.cloudVideo.currentTime || 0, getEffectiveVideoDuration(), false);
+  refreshActiveClipRowPanel();
+});
+els.cloudVideo.addEventListener('play', () => {
+  if (els.btnTrackPlayPause) els.btnTrackPlayPause.textContent = '⏸';
+  updateActiveRowPlaybackProgress(els.cloudVideo.currentTime || 0, getEffectiveVideoDuration(), true);
+});
+els.cloudVideo.addEventListener('pause', () => {
+  if (els.btnTrackPlayPause) els.btnTrackPlayPause.textContent = '▶';
+  updateActiveRowPlaybackProgress(els.cloudVideo.currentTime || 0, getEffectiveVideoDuration(), false);
+});
+if (els.cloudClipTitle) {
+  els.cloudClipTitle.addEventListener('click', scrollToActiveCloudClip);
+}
+
+// CapCut-style pointer scrub & wheel-scroll scrubbing (Zoomed in = smoother/slower, Zoomed out = faster!)
+(function initSmartTrackInteractions() {
+  const vp = els.cloudTrackViewport;
+  const inner = els.cloudTrackInner;
+  if (!vp || !inner) return;
+
+  const timeFromPointer = (clientX) => {
+    const dur = getEffectiveVideoDuration();
+    if (!dur) return 0;
+    const rect = inner.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+    return ratio * dur;
+  };
+
+  vp.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('.track-move-seg')) return;
+    if (!getEffectiveVideoDuration()) return;
+    cloudState.trackDragging = true;
+    try { vp.setPointerCapture(e.pointerId); } catch {}
+    seekCloudVideoSmooth(timeFromPointer(e.clientX));
+  });
+
+  vp.addEventListener('pointermove', (e) => {
+    if (!cloudState.trackDragging) return;
+    seekCloudVideoSmooth(timeFromPointer(e.clientX));
+  });
+
+  const endTrackDrag = (e) => {
+    if (!cloudState.trackDragging) return;
+    cloudState.trackDragging = false;
+    try { vp.releasePointerCapture(e.pointerId); } catch {}
+  };
+  vp.addEventListener('pointerup', endTrackDrag);
+  vp.addEventListener('pointercancel', endTrackDrag);
+
+  vp.addEventListener(
+    'wheel',
+    (e) => {
+      const dur = getEffectiveVideoDuration();
+      if (!dur) return;
+      e.preventDefault();
+
+      // Ctrl+Wheel (or trackpad pinch) zooms the CapCut track in/out anchored at cursor!
+      if (e.ctrlKey || e.metaKey) {
+        const rect = inner.getBoundingClientRect();
+        const anchorRatio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+        const factor = e.deltaY < 0 ? 1.35 : 1 / 1.35;
+        setSmartTrackZoom(cloudState.trackZoom * factor, anchorRatio);
+        return;
+      }
+
+      // Scrolling over the track scrubs playback smoothly:
+      //  - Zoomed out (1x) -> fast scrubbing across the clip
+      //  - Zoomed in (8x..24x) -> ultra-smooth slow frame-by-frame scrubbing!
+      const rawDelta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (rawDelta === 0) return;
+      const notches = Math.max(-3, Math.min(3, rawDelta / 100));
+      const baseStepSec = Math.max(0.4, Math.min(4.0, dur / 22));
+      const scaledStepSec = baseStepSec / Math.max(1, cloudState.trackZoom);
+      const curT =
+        cloudState.trackScrubPendingTime !== null
+          ? cloudState.trackScrubPendingTime
+          : els.cloudVideo.currentTime || 0;
+      seekCloudVideoSmooth(curT + notches * scaledStepSec);
+    },
+    { passive: false }
+  );
+})();
 
 els.btnCloudClearHour.addEventListener('click', () => {
   cloudState.selectedHour = null;
@@ -6747,6 +8833,33 @@ for (const chip of document.querySelectorAll('[data-cloud-filter]')) {
     for (const c of document.querySelectorAll('[data-cloud-filter]')) c.classList.remove('active');
     chip.classList.add('active');
     cloudState.typeFilter = chip.dataset.cloudFilter;
+    cloudState.visibleLimit = 200;
+    updateFavoritesTabUi();
+    if (cloudState.typeFilter === 'favorites') {
+      loadCloudFavorites();
+    }
+    renderCloudClipList();
+    updateCloudSelectionButtons();
+  });
+}
+
+for (const btn of document.querySelectorAll('[data-fav-scope]')) {
+  btn.addEventListener('click', () => {
+    cloudState.favoritesScope = btn.dataset.favScope === 'all' ? 'all' : 'camera';
+    cloudState.visibleLimit = 200;
+    updateFavoritesTabUi();
+    loadCloudFavorites();
+  });
+}
+
+for (const chip of document.querySelectorAll('[data-cloud-status-filter]')) {
+  chip.addEventListener('click', () => {
+    const key = chip.dataset.cloudStatusFilter;
+    const next = cloudState.statusFilter === key ? 'all' : key;
+    cloudState.statusFilter = next;
+    for (const c of document.querySelectorAll('[data-cloud-status-filter]')) {
+      c.classList.toggle('active', c.dataset.cloudStatusFilter === next);
+    }
     cloudState.visibleLimit = 200;
     renderCloudClipList();
   });
@@ -6765,7 +8878,10 @@ els.btnCloudLoadMore.addEventListener('click', () => {
 
 els.btnCloudPrev.addEventListener('click', () => {
   const filtered = getFilteredCloudClips();
-  const idx = filtered.findIndex((c) => c.id === cloudState.activeClipId);
+  const activeDev = cloudState.activeClipDeviceId || getActiveCloudDeviceId();
+  const idx = filtered.findIndex(
+    (c) => c.id === cloudState.activeClipId && (!activeDev || getClipDeviceId(c) === activeDev)
+  );
   if (idx !== -1 && idx + 1 < filtered.length) {
     playCloudClip(filtered[idx + 1]);
   }
@@ -6773,7 +8889,10 @@ els.btnCloudPrev.addEventListener('click', () => {
 
 els.btnCloudNext.addEventListener('click', () => {
   const filtered = getFilteredCloudClips();
-  const idx = filtered.findIndex((c) => c.id === cloudState.activeClipId);
+  const activeDev = cloudState.activeClipDeviceId || getActiveCloudDeviceId();
+  const idx = filtered.findIndex(
+    (c) => c.id === cloudState.activeClipId && (!activeDev || getClipDeviceId(c) === activeDev)
+  );
   if (idx > 0) {
     playCloudClip(filtered[idx - 1]);
   }
@@ -6785,6 +8904,7 @@ for (const spdBtn of document.querySelectorAll('[data-cloud-speed]')) {
     spdBtn.classList.add('active');
     cloudState.playbackRate = Number(spdBtn.dataset.cloudSpeed) || 1;
     els.cloudVideo.playbackRate = cloudState.playbackRate;
+    refreshActiveClipRowPanel();
   });
 }
 
@@ -6795,9 +8915,13 @@ els.btnCloudAutoNext.addEventListener('click', () => {
 });
 
 els.cloudVideo.addEventListener('ended', () => {
+  updateActiveRowPlaybackProgress(getEffectiveVideoDuration(), getEffectiveVideoDuration(), false);
   if (!cloudState.autoNext || !cloudState.open) return;
   const filtered = getFilteredCloudClips();
-  const idx = filtered.findIndex((c) => c.id === cloudState.activeClipId);
+  const activeDev = cloudState.activeClipDeviceId || getActiveCloudDeviceId();
+  const idx = filtered.findIndex(
+    (c) => c.id === cloudState.activeClipId && (!activeDev || getClipDeviceId(c) === activeDev)
+  );
   // Advance chronologically forward in time (idx - 1 in newest-first list)
   if (idx > 0) {
     playCloudClip(filtered[idx - 1]);

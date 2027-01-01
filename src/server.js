@@ -8,6 +8,8 @@ const { WebSocketServer, WebSocket } = require('ws');
 const { CameraStore } = require('./storage/cameraStore');
 const { MotionStore } = require('./storage/motionStore');
 const { CloudStore, extractCloudAuthFromPcap } = require('./storage/cloudStore');
+const { CloudDownloadStore, buildHourlySummary } = require('./storage/cloudDownloadStore');
+const { CloudAnalysisStore } = require('./storage/cloudAnalysisStore');
 const { StreamManager } = require('./stream/streamManager');
 const { discoverV380Cameras } = require('./v380/discovery');
 const { parseV380Qr } = require('./v380/qrParser');
@@ -48,6 +50,8 @@ function createAppServer({ dataDir, ffmpegPath = 'ffmpeg', autoInitStreams = tru
   const motionStore = new MotionStore(dataDir);
   const cloudStore = new CloudStore(dataDir);
   const cloudCache = new CloudClipCache(dataDir, { ffmpegPath });
+  const cloudDownloads = new CloudDownloadStore(dataDir);
+  const cloudAnalysis = new CloudAnalysisStore(dataDir, { ffmpegPath });
   const manager = new StreamManager(store, { ffmpegPath });
   const ffmpegInfo = checkFfmpeg(ffmpegPath);
 
@@ -237,7 +241,10 @@ function createAppServer({ dataDir, ffmpegPath = 'ffmpeg', autoInitStreams = tru
   // --- V380 24h Cloud Playback API ---
 
   app.get('/api/cloud/config', (req, res) => {
-    res.json(cloudStore.getPublic());
+    res.json({
+      ...cloudStore.getPublic(),
+      downloadedDevices: cloudDownloads.listDownloadedDevices(),
+    });
   });
 
   app.post('/api/cloud/config', (req, res) => {
@@ -251,77 +258,331 @@ function createAppServer({ dataDir, ffmpegPath = 'ffmpeg', autoInitStreams = tru
 
   app.get('/api/cloud/:deviceId/dates', async (req, res) => {
     const cfg = cloudStore.getInternal();
-    if (!cfg.userId || !cfg.accessToken) {
-      return res.status(400).json({ error: 'V380 Cloud Playback is not configured yet. Import a PCAP or enter your token.' });
-    }
     const deviceId = String(req.params.deviceId || '').replace(/[^0-9]/g, '');
     if (!deviceId) {
       return res.status(400).json({ error: 'A valid numeric V380 Device ID is required.' });
     }
-    try {
-      const dates = await listCloudDates({
-        userId: cfg.userId,
-        accessToken: cfg.accessToken,
-        deviceId,
-        listHost: cfg.listHost,
-        channel: Number(req.query.channel) || 0,
-      });
-      res.json({ deviceId, dates });
-    } catch (err) {
-      res.status(502).json({ error: err.message || 'Failed to load cloud recording dates' });
+    const dlCounts = cloudDownloads.getDownloadedCountsByDate(deviceId);
+    const hasLocalDates = Object.keys(dlCounts).length > 0;
+    const isConfigured = Boolean(cfg.userId && cfg.accessToken);
+
+    if (!isConfigured && !hasLocalDates) {
+      return res.status(400).json({ error: 'V380 Cloud Playback is not configured yet. Import a PCAP or enter your token.' });
     }
+
+    let cloudDates = [];
+    let cloudWarning = '';
+    if (isConfigured) {
+      try {
+        cloudDates = await listCloudDates({
+          userId: cfg.userId,
+          accessToken: cfg.accessToken,
+          deviceId,
+          listHost: cfg.listHost,
+          channel: Number(req.query.channel) || 0,
+        });
+      } catch (err) {
+        if (!hasLocalDates) {
+          return res.status(502).json({ error: err.message || 'Failed to load cloud recording dates' });
+        }
+        cloudWarning = err.message || 'Cloud unavailable — showing locally downloaded recordings';
+      }
+    }
+
+    // Merge cloud dates + any locally downloaded dates (including older dates past V380's 24h cloud window!)
+    const dateMap = new Map();
+    for (const d of cloudDates) {
+      if (!d || !d.date) continue;
+      dateMap.set(d.date, {
+        ...d,
+        downloadedCount: dlCounts[d.date] || 0,
+        localOnly: false,
+      });
+    }
+    for (const [dStr, cnt] of Object.entries(dlCounts)) {
+      if (!dateMap.has(dStr)) {
+        dateMap.set(dStr, {
+          id: 0,
+          date: dStr,
+          deviceId: Number(deviceId) || deviceId,
+          channel: Number(req.query.channel) || 0,
+          downloadedCount: cnt,
+          localOnly: true,
+        });
+      }
+    }
+    const mergedDates = Array.from(dateMap.values()).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+
+    res.json({
+      deviceId,
+      dates: mergedDates,
+      cloudWarning,
+      downloadsDir: cloudDownloads.getDeviceDir(deviceId),
+    });
   });
 
   app.get('/api/cloud/:deviceId/clips', async (req, res) => {
     const cfg = cloudStore.getInternal();
-    if (!cfg.userId || !cfg.accessToken) {
-      return res.status(400).json({ error: 'V380 Cloud Playback is not configured yet. Import a PCAP or enter your token.' });
-    }
     const deviceId = String(req.params.deviceId || '').replace(/[^0-9]/g, '');
     const date = typeof req.query.date === 'string' ? req.query.date.trim() : '';
     if (!deviceId || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       return res.status(400).json({ error: 'Valid deviceId and date (YYYY-MM-DD) are required.' });
     }
-    try {
-      const result = await listCloudClips({
-        userId: cfg.userId,
-        accessToken: cfg.accessToken,
-        deviceId,
-        date,
-        listHost: cfg.listHost,
-        channel: Number(req.query.channel) || 0,
-        forceRefresh: req.query.refresh === '1',
-      });
-      res.json({ deviceId, ...result });
-    } catch (err) {
-      res.status(502).json({ error: err.message || 'Failed to load cloud clips' });
+    const localClips = cloudDownloads.listDownloadedClips(deviceId, date);
+    const isConfigured = Boolean(cfg.userId && cfg.accessToken);
+
+    if (!isConfigured && localClips.length === 0) {
+      return res.status(400).json({ error: 'V380 Cloud Playback is not configured yet. Import a PCAP or enter your token.' });
     }
+
+    let cloudClips = [];
+    let cloudWarning = '';
+    if (isConfigured) {
+      try {
+        const result = await listCloudClips({
+          userId: cfg.userId,
+          accessToken: cfg.accessToken,
+          deviceId,
+          date,
+          listHost: cfg.listHost,
+          channel: Number(req.query.channel) || 0,
+          forceRefresh: req.query.refresh === '1',
+        });
+        cloudClips = Array.isArray(result.clips) ? result.clips : [];
+      } catch (err) {
+        if (localClips.length === 0) {
+          return res.status(502).json({ error: err.message || 'Failed to load cloud clips' });
+        }
+        cloudWarning = err.message || 'Cloud unavailable — showing locally downloaded recordings';
+      }
+    }
+
+    // Merge cloud clips + locally downloaded clips that rolled past V380's 24h cloud window
+    const annotatedCloud = cloudDownloads.annotateClips(deviceId, cloudClips);
+    const seenIds = new Set(annotatedCloud.map((c) => Number(c.id)));
+    const merged = [...annotatedCloud];
+    for (const lc of localClips) {
+      if (seenIds.has(Number(lc.id))) continue;
+      seenIds.add(Number(lc.id));
+      const { filePath: _omit, ...publicLocal } = lc;
+      const anSum = cloudAnalysis.getSummary(deviceId, lc.id);
+      if (anSum && anSum.durationSec > 0) {
+        publicLocal.durationSec = Math.round(anSum.durationSec);
+      }
+      merged.push(publicLocal);
+    }
+    merged.sort((a, b) => String(b.timeLabel || '').localeCompare(String(a.timeLabel || '')) || b.id - a.id);
+
+    const annotatedClips = cloudAnalysis.annotateClips(deviceId, merged);
+    res.json({
+      deviceId,
+      date,
+      count: annotatedClips.length,
+      clips: annotatedClips,
+      hourly: buildHourlySummary(annotatedClips),
+      cloudWarning,
+      downloadsDir: cloudDownloads.getDeviceDir(deviceId),
+    });
   });
 
-  app.get('/api/cloud/:deviceId/clips/:clipId/video.mp4', async (req, res) => {
+  app.post('/api/cloud/:deviceId/clips/:clipId/viewed', (req, res) => {
+    const deviceId = String(req.params.deviceId || '').replace(/[^0-9]/g, '');
+    const clipId = String(req.params.clipId || '').replace(/[^0-9]/g, '');
+    if (!deviceId || !clipId) {
+      return res.status(400).json({ error: 'Invalid deviceId or clipId.' });
+    }
+    const viewed = req.body && req.body.viewed === false ? false : true;
+    const state = cloudDownloads.markViewed(deviceId, clipId, viewed);
+    res.json({ ok: true, state });
+  });
+
+  app.post('/api/cloud/:deviceId/clips/:clipId/favorite', (req, res) => {
+    const deviceId = String(req.params.deviceId || '').replace(/[^0-9]/g, '');
+    const clipId = String(req.params.clipId || '').replace(/[^0-9]/g, '');
+    if (!deviceId || !clipId) {
+      return res.status(400).json({ error: 'Invalid deviceId or clipId.' });
+    }
+    const favorite = req.body && req.body.favorite === false ? false : true;
+    const clipMeta = req.body && typeof req.body.clip === 'object' && req.body.clip ? req.body.clip : {};
+    const state = cloudDownloads.setFavorite(deviceId, clipId, favorite, clipMeta);
+    res.json({ ok: true, state });
+  });
+
+  app.get('/api/cloud/favorites', (req, res) => {
+    const deviceId = typeof req.query.deviceId === 'string'
+      ? req.query.deviceId.replace(/[^0-9]/g, '')
+      : '';
+    const rawFavs = cloudDownloads.listFavorites(deviceId);
+    const enriched = rawFavs.map((clip) => {
+      const dev = String(clip.deviceId || deviceId);
+      const anSum = cloudAnalysis.getSummary(dev, clip.id);
+      const withDur = anSum && anSum.durationSec > 0 && !(clip.durationSec > 0)
+        ? { ...clip, durationSec: Math.round(anSum.durationSec) }
+        : clip;
+      return cloudAnalysis.annotateClips(dev, [withDur])[0];
+    });
+    res.json({
+      deviceId: deviceId || null,
+      count: enriched.length,
+      totalAllCameras: cloudDownloads.getFavoriteCount(''),
+      clips: enriched,
+    });
+  });
+
+  app.post('/api/cloud/:deviceId/download-all', (req, res) => {
     const cfg = cloudStore.getInternal();
     if (!cfg.userId || !cfg.accessToken) {
       return res.status(400).json({ error: 'V380 Cloud Playback is not configured yet.' });
     }
+    const deviceId = String(req.params.deviceId || '').replace(/[^0-9]/g, '');
+    if (!deviceId) {
+      return res.status(400).json({ error: 'A valid numeric V380 Device ID is required.' });
+    }
+    const scope = req.body && req.body.scope === 'all' ? 'all' : 'day';
+    const date = req.body && typeof req.body.date === 'string' ? req.body.date.trim() : '';
+    const channel = Number(req.body && req.body.channel) || 0;
+    try {
+      const job = cloudDownloads.startBulkDownload({
+        deviceId,
+        scope,
+        date,
+        channel,
+        cloudConfig: cfg,
+        cloudCache,
+      });
+      res.status(202).json({ ok: true, job });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'Failed to start bulk download' });
+    }
+  });
+
+  app.get('/api/cloud/downloads/status', (req, res) => {
+    res.json({ job: cloudDownloads.getJobStatus() });
+  });
+
+  app.post('/api/cloud/downloads/cancel', (req, res) => {
+    const job = cloudDownloads.cancelJob();
+    res.json({ ok: true, job });
+  });
+
+  app.get('/api/cloud/:deviceId/clips/:clipId/analysis', (req, res) => {
+    const deviceId = String(req.params.deviceId || '').replace(/[^0-9]/g, '');
+    const clipId = String(req.params.clipId || '').replace(/[^0-9]/g, '');
+    if (!deviceId || !clipId) {
+      return res.status(400).json({ error: 'Invalid deviceId or clipId.' });
+    }
+    const detail = cloudAnalysis.getDetail(deviceId, clipId);
+    res.json({ analyzed: Boolean(detail), analysis: detail });
+  });
+
+  app.post('/api/cloud/:deviceId/analyze', (req, res) => {
+    const cfg = cloudStore.getInternal();
+    const body = req.body || {};
+    const deviceId = String(req.params.deviceId || '').replace(/[^0-9]/g, '');
+    if (!deviceId) {
+      return res.status(400).json({ error: 'A valid numeric V380 Device ID is required.' });
+    }
+    const isConfigured = Boolean(cfg.userId && cfg.accessToken);
+    const hasLocalClips = Object.keys(cloudDownloads.getDownloadedCountsByDate(deviceId)).length > 0;
+    const localOnly = Boolean(body.localOnly) || (!isConfigured && hasLocalClips);
+    if (!localOnly && !isConfigured) {
+      return res.status(400).json({ error: 'V380 Cloud Playback is not configured yet.' });
+    }
+    try {
+      const job = cloudAnalysis.startAnalysisJob({
+        deviceId,
+        scope: body.scope || 'day',
+        date: body.date || '',
+        clips: Array.isArray(body.clips) ? body.clips : [],
+        channel: Number(body.channel) || 0,
+        sensitivity: body.sensitivity !== undefined ? body.sensitivity : 75,
+        minSize: body.minSize !== undefined ? body.minSize : 10,
+        zones: Array.isArray(body.zones) ? body.zones : [],
+        zoneMode: body.zoneMode === 'exclude' ? 'exclude' : 'include',
+        localOnly,
+        forceReanalyze: Boolean(body.forceReanalyze),
+        cloudConfig: cfg,
+        cloudCache,
+        cloudDownloads,
+      });
+      res.status(202).json({ ok: true, job });
+    } catch (err) {
+      res.status(400).json({ error: err.message || 'Failed to start video analysis' });
+    }
+  });
+
+  app.get('/api/cloud/analysis/status', (req, res) => {
+    res.json({ job: cloudAnalysis.getJobStatus() });
+  });
+
+  app.post('/api/cloud/analysis/cancel', (req, res) => {
+    const job = cloudAnalysis.cancelJob();
+    res.json({ ok: true, job });
+  });
+
+  app.get('/api/cloud/:deviceId/clips/:clipId/video.mp4', async (req, res) => {
+    const cfg = cloudStore.getInternal();
     const deviceId = String(req.params.deviceId || '').replace(/[^0-9]/g, '');
     const clipId = String(req.params.clipId || '').replace(/[^0-9]/g, '');
     if (!deviceId || !clipId) {
       return res.status(400).json({ error: 'Invalid deviceId or clipId.' });
     }
     try {
-      const mp4Path = await cloudCache.getOrFetchMp4({
-        userId: cfg.userId,
-        accessToken: cfg.accessToken,
-        deviceId,
-        clipId,
-        recTime: Number(req.query.recTime) || 0,
-        channel: Number(req.query.channel) || 0,
-        streamHost: cfg.streamHost,
-        streamPort: cfg.streamPort,
-      });
+      const isSingleDownload = req.query.download === '1';
+      // Always serve permanently downloaded local MP4 first (works offline & even if cloud token expired!)
+      let mp4Path = cloudDownloads.getDownloadedFilePath(deviceId, clipId);
+
+      if (!mp4Path) {
+        if (!cfg.userId || !cfg.accessToken) {
+          return res.status(400).json({ error: 'V380 Cloud Playback is not configured yet.' });
+        }
+        if (isSingleDownload) {
+          const clipDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+          const timeLabel = typeof req.query.time === 'string' ? req.query.time.trim() : '';
+          const recType = Number(req.query.recType) || 1;
+          const outPath = cloudDownloads.buildTargetMp4Path({
+            deviceId,
+            clipId,
+            date: clipDate,
+            timeLabel,
+            recType,
+          });
+          mp4Path = await cloudCache.downloadToPath({
+            userId: cfg.userId,
+            accessToken: cfg.accessToken,
+            deviceId,
+            clipId,
+            recTime: Number(req.query.recTime) || 0,
+            channel: Number(req.query.channel) || 0,
+            streamHost: cfg.streamHost,
+            streamPort: cfg.streamPort,
+            outPath,
+          });
+          cloudDownloads.markDownloaded({
+            deviceId,
+            clipId,
+            date: clipDate,
+            timeLabel,
+            recType,
+            filePath: mp4Path,
+          });
+        } else {
+          mp4Path = await cloudCache.getOrFetchMp4({
+            userId: cfg.userId,
+            accessToken: cfg.accessToken,
+            deviceId,
+            clipId,
+            recTime: Number(req.query.recTime) || 0,
+            channel: Number(req.query.channel) || 0,
+            streamHost: cfg.streamHost,
+            streamPort: cfg.streamPort,
+          });
+        }
+      }
+
       res.setHeader('Content-Type', 'video/mp4');
       res.setHeader('Cache-Control', 'private, max-age=3600');
-      if (req.query.download === '1') {
+      if (isSingleDownload) {
         const safeLabel = String(req.query.label || clipId).replace(/[^0-9A-Za-z_-]/g, '_');
         res.setHeader('Content-Disposition', `attachment; filename="V380_${deviceId}_${safeLabel}.mp4"`);
       }
@@ -427,6 +688,8 @@ function createAppServer({ dataDir, ffmpegPath = 'ffmpeg', autoInitStreams = tru
   wss.on('connection', (ws) => {
     const subs = new Set();
     clientSubs.set(ws, subs);
+    sendJson(ws, { type: 'cloud_download_status', job: cloudDownloads.getJobStatus() });
+    sendJson(ws, { type: 'cloud_analysis_status', job: cloudAnalysis.getJobStatus() });
 
     sendJson(ws, { type: 'cameras', cameras: manager.listWithStatus() });
 
@@ -514,7 +777,25 @@ function createAppServer({ dataDir, ffmpegPath = 'ffmpeg', autoInitStreams = tru
     }
   });
 
+  cloudDownloads.on('job_status', (job) => {
+    broadcastJson({ type: 'cloud_download_status', job });
+  });
+
+  cloudDownloads.on('clip_state', (payload) => {
+    broadcastJson({ type: 'cloud_clip_state', ...payload });
+  });
+
+  cloudAnalysis.on('job_status', (job) => {
+    broadcastJson({ type: 'cloud_analysis_status', job });
+  });
+
+  cloudAnalysis.on('clip_analysis', (payload) => {
+    broadcastJson({ type: 'cloud_clip_analysis', ...payload });
+  });
+
   const shutdown = () => {
+    cloudDownloads.cancelJob();
+    cloudAnalysis.cancelJob();
     manager.stopAll();
     for (const ws of wss.clients) {
       try { ws.terminate(); } catch {}
@@ -523,7 +804,7 @@ function createAppServer({ dataDir, ffmpegPath = 'ffmpeg', autoInitStreams = tru
     server.close();
   };
 
-  return { app, server, wss, store, motionStore, cloudStore, cloudCache, manager, shutdown };
+  return { app, server, wss, store, motionStore, cloudStore, cloudCache, cloudDownloads, cloudAnalysis, manager, shutdown };
 }
 
 if (require.main === module) {

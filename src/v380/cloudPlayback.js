@@ -579,6 +579,53 @@ class CloudClipCache {
     this.inFlight.set(key, job);
     return job;
   }
+
+  /**
+   * Fetch (or reuse from temporary cache) a clip and save it permanently to `outPath` without cache pruning.
+   */
+  async downloadToPath({ userId, accessToken, deviceId, clipId, recTime, channel = 0, streamHost, streamPort, outPath }) {
+    const safeDev = String(deviceId).replace(/[^0-9]/g, '');
+    const safeClip = String(clipId).replace(/[^0-9]/g, '');
+    if (!safeDev || !safeClip) {
+      throw new Error('Invalid deviceId or clipId');
+    }
+    if (fs.existsSync(outPath) && fs.statSync(outPath).size > 500) {
+      return outPath;
+    }
+
+    const dir = path.dirname(outPath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
+    // Reuse already-remuxed clip from temporary cache if present
+    const cachedPath = path.join(this.cacheDir, `cloud_${safeDev}_${safeClip}.mp4`);
+    if (fs.existsSync(cachedPath) && fs.statSync(cachedPath).size > 500) {
+      const tmpCopy = `${outPath}.tmp`;
+      fs.copyFileSync(cachedPath, tmpCopy);
+      fs.renameSync(tmpCopy, outPath);
+      return outPath;
+    }
+
+    const raw = await downloadCloudClipRaw({
+      userId,
+      accessToken,
+      deviceId: Number(safeDev),
+      clipId: Number(safeClip),
+      recTime: Number(recTime) || 0,
+      channel,
+      streamHost,
+      streamPort,
+    });
+    await remuxToMp4({
+      h264: raw.h264,
+      alaw: raw.alaw,
+      fps: raw.fps,
+      outMp4: outPath,
+      ffmpegPath: this.ffmpegPath,
+    });
+    return outPath;
+  }
 }
 
 module.exports = {

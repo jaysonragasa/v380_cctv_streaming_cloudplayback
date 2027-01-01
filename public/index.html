@@ -389,8 +389,79 @@
             <label class="cloud-inline-label" for="cloudDateSelect">Date</label>
             <select id="cloudDateSelect" class="cloud-select"></select>
             <button type="button" class="btn btn-secondary btn-sm" id="btnCloudRefresh">Refresh</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btnCloudDownloadDay" title="Download all recordings for the selected date to local storage (skips already saved clips)">⬇ Download Day</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btnCloudDownloadAll" title="Download ALL cloud recordings across every available date to local storage (skips already saved clips)">⬇ Download All</button>
           </div>
           <div class="cloud-summary-text" id="cloudSummary">Select a camera to browse cloud recordings.</div>
+        </div>
+
+        <!-- Bulk Download Progress Bar -->
+        <div class="cloud-dl-banner hidden" id="cloudDlBanner">
+          <div class="cloud-dl-top">
+            <div class="cloud-dl-info">
+              <strong id="cloudDlTitle">Downloading cloud recordings...</strong>
+              <span class="hint" id="cloudDlSub"></span>
+            </div>
+            <div class="cloud-dl-actions">
+              <button type="button" class="chip-btn active-amber hidden" id="btnCloudDlCancel">⏹ Stop</button>
+              <button type="button" class="chip-btn hidden" id="btnCloudDlDismiss" title="Dismiss banner">×</button>
+            </div>
+          </div>
+          <div class="cloud-dl-track"><div class="cloud-dl-fill" id="cloudDlFill"></div></div>
+        </div>
+
+        <!-- Analyze Video Toolbar (Ultra-Sensitive Slow-Movement / Orb Scanner + Configurable Hit Boxes) -->
+        <div class="cloud-analyze-bar">
+          <div class="cloud-analyze-top">
+            <div class="cloud-toolbar-group">
+              <span class="cloud-inline-label">🔍 Analyze Video</span>
+              <label class="cloud-sens-slider" for="cloudAnalyzeSens" title="Adjust Detection Sensitivity (10% = strict clear motion · 75%+ = faint slow orbs &amp; tiny insects)">
+                <span>Sensitivity</span>
+                <input type="range" id="cloudAnalyzeSens" min="10" max="100" step="5" value="75" />
+                <strong id="cloudAnalyzeSensVal">75% (Ultra)</strong>
+              </label>
+              <label class="cloud-sens-slider cloud-size-slider" for="cloudAnalyzeMinSize" title="Minimum moving object size to trigger detection (default 10×10 px — increase to ignore tiny specks/insects)">
+                <span>Min Size</span>
+                <input type="range" id="cloudAnalyzeMinSize" min="4" max="64" step="2" value="10" />
+                <strong id="cloudAnalyzeMinSizeVal">10×10 px</strong>
+              </label>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnCloudAnalyzeSelected" title="Analyze checked clips (or the currently playing clip)">Analyze Selected</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnCloudAnalyzeDay" title="Scan every recording on the selected date for actual movement">Analyze Day</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnCloudAnalyzeAll" title="Scan ALL recordings across every available date for actual movement">Analyze All</button>
+            </div>
+            <div class="cloud-toolbar-group">
+              <button type="button" class="chip-btn" id="btnCloudLocalOnly" title="When ON, only analyzes locally downloaded MP4 files — never downloads from the cloud">💾 Local Only: Off</button>
+              <button type="button" class="chip-btn active" id="btnCloudTargetLock" title="Enable or disable the on-video target-locking reticle and path trail effect">🎯 Target Lock: On</button>
+              <button type="button" class="chip-btn" id="btnCloudEditZones" title="Draw configurable Hit Boxes (or Exclude Masks) on the video to ignore clocks or focus on specific areas">📐 Hit Boxes</button>
+            </div>
+          </div>
+
+          <div class="cloud-zone-bar hidden" id="cloudZoneBar">
+            <div class="cloud-toolbar-group">
+              <div class="amp-res-toggle" role="group" aria-label="Hit box mode" title="Include = detect ONLY inside boxes · Exclude = ignore inside boxes">
+                <button type="button" class="amp-res-btn active" data-zone-mode="include">Include Boxes</button>
+                <button type="button" class="amp-res-btn" data-zone-mode="exclude">Exclude Masks</button>
+              </div>
+              <button type="button" class="chip-btn" id="btnZonePresetClock" title="Automatically add a red Exclude mask over the top-right V380 digital clock">⏱ Exclude V380 Clock</button>
+              <button type="button" class="chip-btn" id="btnCloudClearZones" title="Remove all hit boxes (back to full-frame analysis)">Clear</button>
+            </div>
+            <span class="hint" id="cloudZoneHint">Click &amp; drag on the video to draw a hit box · Drag box to move · Drag corner to resize</span>
+          </div>
+        </div>
+
+        <!-- Analysis Progress Banner -->
+        <div class="cloud-dl-banner analysis-banner hidden" id="cloudAnBanner">
+          <div class="cloud-dl-top">
+            <div class="cloud-dl-info">
+              <strong id="cloudAnTitle">Analyzing recordings for movement...</strong>
+              <span class="hint" id="cloudAnSub"></span>
+            </div>
+            <div class="cloud-dl-actions">
+              <button type="button" class="chip-btn active-amber hidden" id="btnCloudAnCancel">⏹ Stop</button>
+              <button type="button" class="chip-btn hidden" id="btnCloudAnDismiss" title="Dismiss banner">×</button>
+            </div>
+          </div>
+          <div class="cloud-dl-track"><div class="cloud-dl-fill analysis-fill" id="cloudAnFill"></div></div>
         </div>
 
         <div class="form-error hidden" id="cloudError"></div>
@@ -418,6 +489,8 @@
               <video id="cloudVideo" class="cloud-video" controls playsinline></video>
               <canvas id="cloudAmpCanvas" class="amp-canvas cloud-amp-canvas hidden"></canvas>
               <canvas id="cloudMotionCanvas" class="motion-canvas"></canvas>
+              <canvas id="cloudAnalysisCanvas" class="analysis-canvas"></canvas>
+              <div class="cloud-zone-overlay" id="cloudZoneOverlay"></div>
               <div class="stage-alert-stack">
                 <div class="motion-pill hidden" id="cloudMotionPill">● MOTION</div>
               </div>
@@ -427,6 +500,40 @@
               <div class="cloud-video-overlay" id="cloudVideoOverlay">
                 <div class="cloud-spinner hidden" id="cloudSpinner"></div>
                 <div id="cloudVideoOverlayMsg">Select a clip on the right to start playback</div>
+              </div>
+            </div>
+
+            <!-- CapCut-Style Zoomable Smart Video Track Seekbar -->
+            <div class="smart-track-wrap" id="cloudSmartTrack">
+              <div class="smart-track-head">
+                <div class="smart-track-left">
+                  <button type="button" class="chip-btn" id="btnTrackPlayPause" title="Play / Pause">▶</button>
+                  <span class="track-timecode" id="trackTimecode">00:00.00 / 00:00.00</span>
+                  <span class="track-precision-pill" id="trackPrecisionBadge" title="Scroll wheel over track to scrub — zooms in for slower, smoother frame-level seeking">Fast Seek</span>
+                  <span class="track-move-nav hidden" id="trackMoveNav">
+                    <button type="button" class="chip-btn" id="btnTrackPrevMove" title="Jump to previous detected movement">◀ Move</button>
+                    <span class="track-move-count" id="trackMoveCount">0</span>
+                    <button type="button" class="chip-btn" id="btnTrackNextMove" title="Jump to next detected movement">Move ▶</button>
+                  </span>
+                </div>
+                <div class="smart-track-zoom" title="Zoom timeline track (or Ctrl+Scroll over track). Zoomed in = slower smooth scroll; Zoomed out = faster seek">
+                  <button type="button" class="chip-btn" id="btnTrackZoomOut" title="Zoom Out Track">−</button>
+                  <input type="range" id="trackZoomSlider" min="1" max="24" step="0.5" value="1" />
+                  <button type="button" class="chip-btn" id="btnTrackZoomIn" title="Zoom In Track">+</button>
+                  <button type="button" class="chip-btn" id="btnTrackZoomFit" title="Fit Track (1×)">Fit</button>
+                  <strong class="track-zoom-val" id="trackZoomVal">1.0×</strong>
+                </div>
+              </div>
+              <div class="smart-track-viewport" id="cloudTrackViewport" title="Drag or scroll wheel to scrub · Ctrl+Scroll to zoom track">
+                <div class="smart-track-inner" id="cloudTrackInner">
+                  <div class="smart-track-ruler" id="cloudTrackRuler"></div>
+                  <div class="smart-track-lane" id="cloudTrackLane">
+                    <div class="smart-track-played" id="cloudTrackPlayed"></div>
+                    <canvas class="smart-track-wave" id="cloudTrackWaveCanvas"></canvas>
+                    <div class="smart-track-segments" id="cloudTrackSegments"></div>
+                  </div>
+                  <div class="smart-track-playhead" id="cloudTrackPlayhead"><i class="playhead-cap"></i></div>
+                </div>
               </div>
             </div>
 
@@ -451,6 +558,9 @@
                 <button type="button" class="chip-btn" id="btnCloudMotion" title="Toggle Optical Flow &amp; Motion Detection on playback">👁 Flow / Motion</button>
                 <button type="button" class="chip-btn" id="btnCloudAmp" title="Toggle Eulerian Motion Amplification on playback">⚡ Amplify</button>
                 <button type="button" class="chip-btn" id="btnCloudFxPanel" title="Show/Hide Playback Motion &amp; Amplification Sliders">⚙ FX</button>
+                <button type="button" class="chip-btn active" id="btnCloudAnalysisOverlay" title="Enable/Disable target-locking reticle &amp; trail effect on video">🎯 Target Lock</button>
+                <button type="button" class="chip-btn hidden" id="btnCloudToggleFavorite" title="Bookmark / favorite this clip">☆ Favorite</button>
+                <button type="button" class="chip-btn hidden" id="btnCloudToggleViewed" title="Mark or unmark this clip as viewed">👁 Viewed</button>
                 <a class="chip-btn hidden" id="btnCloudDownload" download style="text-decoration:none">⬇ Download MP4</a>
               </div>
             </div>
@@ -546,8 +656,27 @@
                 <button type="button" class="chip-btn active" data-cloud-filter="all">All</button>
                 <button type="button" class="chip-btn" data-cloud-filter="event">Motion Events</button>
                 <button type="button" class="chip-btn" data-cloud-filter="cont">Continuous</button>
+                <button type="button" class="chip-btn" data-cloud-filter="favorites" id="btnCloudTabFavorites" title="View and play all your bookmarked / favorite clips across dates">★ Favorites</button>
               </div>
-              <input type="text" id="cloudTimeSearch" class="cloud-time-search" placeholder="Jump time (e.g. 19:30)" autocomplete="off" />
+              <div class="cloud-fav-bar hidden" id="cloudFavScopeBar">
+                <span class="hint" id="cloudFavBarLabel">Bookmarked clips across all dates</span>
+                <div class="amp-res-toggle" role="group" aria-label="Favorites camera scope">
+                  <button type="button" class="amp-res-btn active" data-fav-scope="camera" id="btnFavScopeCamera">This Camera</button>
+                  <button type="button" class="amp-res-btn" data-fav-scope="all" id="btnFavScopeAll">All Cameras</button>
+                </div>
+              </div>
+              <div class="cloud-filter-chips">
+                <button type="button" class="chip-btn" data-cloud-status-filter="unviewed" title="Show only clips you have not viewed yet">○ Unviewed</button>
+                <button type="button" class="chip-btn" data-cloud-status-filter="viewed" title="Show only already-viewed clips">👁 Viewed</button>
+                <button type="button" class="chip-btn" data-cloud-status-filter="downloaded" title="Show only locally downloaded clips">✓ Saved</button>
+                <button type="button" class="chip-btn" data-cloud-status-filter="movement" title="Show only analyzed clips where actual movement was detected">✦ Movement</button>
+                <button type="button" class="chip-btn" data-cloud-status-filter="still" title="Show only analyzed clips with no movement">— Still</button>
+              </div>
+              <div class="cloud-select-row">
+                <input type="text" id="cloudTimeSearch" class="cloud-time-search" placeholder="Jump time (e.g. 19:30)" autocomplete="off" />
+                <button type="button" class="chip-btn" id="btnCloudSelectFiltered" title="Select all clips matching the current filter for Analyze Selected">☑ All</button>
+                <button type="button" class="chip-btn hidden" id="btnCloudClearSelection" title="Clear selected clips">Clear</button>
+              </div>
             </div>
             <div class="cloud-clip-list" id="cloudClipList"></div>
             <button type="button" class="btn btn-secondary btn-sm hidden" id="btnCloudLoadMore">Load More Clips</button>
