@@ -6114,7 +6114,7 @@ const cloudState = {
   showAnalysisMarkers: localStorage.getItem(STORAGE_TARGET_LOCK_KEY) !== '0',
   zonesByDevice: loadJsonPref(STORAGE_CLOUD_ZONES_KEY), // { [deviceId]: { mode: 'include'|'exclude', boxes: [{x,y,w,h}] } }
   zoneEditMode: false,
-  trackZoom: 1, // 1..24x CapCut-style timeline zoom
+  trackZoom: 1, // 1..24x Smart Seek Bar timeline zoom
   trackDragging: false,
   trackScrubPendingTime: null,
   trackScrubRaf: null,
@@ -6779,7 +6779,7 @@ async function startBulkCloudDownload(scope) {
   }
 }
 
-// --- Analyze Video (Slow-Movement & Orb Detection) + On-Video Target Markers + CapCut Zoomable Seekbar ---
+// --- Analyze Video (Slow-Movement & Orb Detection) + On-Video Target Markers + Smart Seek Bar ---
 
 function updateCloudSelectionButtons() {
   const count = cloudState.selectedClipIds.size;
@@ -8513,7 +8513,7 @@ if (els.btnCloudToggleFavorite) {
   });
 }
 
-// Wire Analyze Video + On-Video Markers + Selection + CapCut-Style Smart Seekbar
+// Wire Analyze Video + On-Video Markers + Selection + Smart Seek Bar
 if (els.cloudAnalyzeSens) {
   els.cloudAnalyzeSens.addEventListener('input', () => {
     const val = Math.max(10, Math.min(100, Number(els.cloudAnalyzeSens.value) || 75));
@@ -8720,7 +8720,7 @@ els.btnCloudClearSelection.addEventListener('click', () => {
   renderCloudClipList();
 });
 
-// CapCut Smart Seekbar wiring
+// Smart Seek Bar wiring
 els.btnTrackPlayPause.addEventListener('click', () => {
   if (!els.cloudVideo || !els.cloudVideo.src) return;
   if (els.cloudVideo.paused) els.cloudVideo.play().catch(() => {});
@@ -8752,7 +8752,7 @@ if (els.cloudClipTitle) {
   els.cloudClipTitle.addEventListener('click', scrollToActiveCloudClip);
 }
 
-// CapCut-style pointer scrub & wheel-scroll scrubbing (Zoomed in = smoother/slower, Zoomed out = faster!)
+// Smart Seek Bar pointer scrub & wheel-scroll scrubbing (Zoomed in = smoother/slower, Zoomed out = faster!)
 (function initSmartTrackInteractions() {
   const vp = els.cloudTrackViewport;
   const inner = els.cloudTrackInner;
@@ -8794,7 +8794,7 @@ if (els.cloudClipTitle) {
       if (!dur) return;
       e.preventDefault();
 
-      // Ctrl+Wheel (or trackpad pinch) zooms the CapCut track in/out anchored at cursor!
+      // Ctrl+Wheel (or trackpad pinch) zooms the Smart Seek Bar in/out anchored at cursor!
       if (e.ctrlKey || e.metaKey) {
         const rect = inner.getBoundingClientRect();
         const anchorRatio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));

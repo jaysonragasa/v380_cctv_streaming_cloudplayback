@@ -2747,7 +2747,7 @@ select:focus {
   cursor: wait;
 }
 
-/* Analyze Video Toolbar, Configurable Hit Boxes, Badges, On-Video Target Canvas & CapCut-Style Smart Seekbar */
+/* Analyze Video Toolbar, Configurable Hit Boxes, Badges, On-Video Target Canvas & Zoomable Smart Seek Bar */
 .cloud-analyze-bar {
   display: flex;
   flex-direction: column;
@@ -3009,7 +3009,7 @@ select:focus {
   animation: pulse 1.1s infinite;
 }
 
-/* CapCut-Style Zoomable Smart Video Track Seekbar */
+/* Zoomable Smart Seek Bar */
 .smart-track-wrap {
   background: #0b101c;
   border: 1px solid var(--border);

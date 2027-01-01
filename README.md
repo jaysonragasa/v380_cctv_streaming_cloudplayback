@@ -1,6 +1,6 @@
 # V380 CCTV Streaming Hub & Cloud Playback (Node.js)
 
-A self-hosted, multi-camera **Node.js NVR web dashboard** for **V380 / V380 Pro**, **RTSP**, and **Local USB/Built-in Webcams** — featuring low-latency live HD streaming, Windows-style Vertical Tabs & window controls (`─` / `▢`), drag-and-drop camera reordering, full PTZ & hardware recalibration, spotlight & IR control, GPU thermal/night-vision color filters, live microphone audio with active sound source indicators, real-time Optical Flow & **WebGL2 Full-HD Motion Amplification** (Phase-Based Riesz, Motion Warp & Vibration Map with live seekbar scrubbing and physical displacement calibration), and a floating **V380 24h Cloud Playback & Local Archive Hub** complete with a **Multi-Core Video Movement Analyzer**, **Configurable Hit Boxes / Exclude Masks**, **On-Video Target Lock**, **CapCut-Style Zoomable Smart Seekbar**, **Bulk Local Downloads**, **Bookmarks / `★ Favorites` Playback Tab**, and an **Expanded "Now Playing" Card**.
+A self-hosted, multi-camera **Node.js NVR web dashboard** for **V380 / V380 Pro**, **RTSP**, and **Local USB/Built-in Webcams** — featuring low-latency live HD streaming, Windows-style Vertical Tabs & window controls (`─` / `▢`), drag-and-drop camera reordering, full PTZ & hardware recalibration, spotlight & IR control, GPU thermal/night-vision color filters, live microphone audio with active sound source indicators, real-time Optical Flow & **WebGL2 Full-HD Motion Amplification** (Phase-Based Riesz, Motion Warp & Vibration Map with live seekbar scrubbing and physical displacement calibration), and a floating **V380 24h Cloud Playback & Local Archive Hub** complete with a **Multi-Core Video Movement Analyzer**, **Configurable Hit Boxes / Exclude Masks**, **On-Video Target Lock**, **Zoomable Smart Seek Bar**, **Bulk Local Downloads**, **Bookmarks / `★ Favorites` Playback Tab**, and an **Expanded "Now Playing" Card**.
 
 ![Multi-Camera Live Dashboard](docs/screenshots/dashboard-live.png)
 
@@ -14,7 +14,7 @@ A self-hosted, multi-camera **Node.js NVR web dashboard** for **V380 / V380 Pro*
   - [4. Spotlight, Infrared (IR), GPU Color Filters & Image Tuning](#4-spotlight-infrared-ir-gpu-color-filters--image-tuning)
   - [5. Real-Time Motion Amplification (WebGL2 Full-HD) & Optical Flow](#5-real-time-motion-amplification-webgl2-full-hd--optical-flow)
   - [6. Multi-Core Video Movement Analyzer, Hit Boxes & Target Lock](#6-multi-core-video-movement-analyzer-hit-boxes--target-lock)
-  - [7. Floating V380 24h Cloud Playback, CapCut Seekbar, Local Archives & Favorites](#7-floating-v380-24h-cloud-playback-capcut-seekbar-local-archives--favorites)
+  - [7. Floating V380 24h Cloud Playback, Smart Seek Bar, Local Archives & Favorites](#7-floating-v380-24h-cloud-playback-smart-seek-bar-local-archives--favorites)
   - [8. Live Camera Microphone Audio & Active Sound Source Indicators](#8-live-camera-microphone-audio--active-sound-source-indicators)
   - [9. Local-First Privacy & Encrypted Credential Storage](#9-local-first-privacy--encrypted-credential-storage)
 - [Screenshots](#screenshots)
@@ -109,9 +109,9 @@ A dedicated offline/cloud video analysis engine (`src/v380/videoAnalyzer.js` + `
   - Overlays pulsing corner brackets, a centroid marker, a 2-second smooth flight path trail, and a live timestamp pill (`✦ SLOW MOVEMENT` / `✦ MOVEMENT`) directly over detected targets during playback — toggleable anytime via `🎯 Target Lock: On/Off`.
 - **Smart Clip Badges & Filtering**: Every analyzed clip is tagged with `✦ Slow Move`, `✦ Movement`, or `— Still` (plus `🔍 Scan` while running) and filterable via `✦ Movement` and `— Still` chips.
 
-### 7. Floating V380 24h Cloud Playback, CapCut Seekbar, Local Archives & Favorites
+### 7. Floating V380 24h Cloud Playback, Smart Seek Bar, Local Archives & Favorites
 - **Non-Blocking Floating Window**: Drag by its titlebar, resize from the corner, **minimize (`─`)** to a floating bottom-right taskbar pill, or **maximize (`▢`)** while continuing to monitor live cameras behind it.
-- **CapCut-Style Zoomable Smart Video Track Seekbar**:
+- **Zoomable Smart Seek Bar**:
   - Zoom the clip timeline from **`1.0×` to `24.0×`** using the zoom slider, `−`/`+`, `Fit`, or **`Ctrl + Scroll`** anchored directly under your cursor.
   - **Variable-Speed Scroll Scrubbing**: Scroll the mouse wheel over the track to skim quickly when zoomed out (`Fast Seek`) or scrub smoothly frame-by-frame when zoomed in (`Frame Precision`).
   - Displays a live **movement activity waveform**, clickable violet/rose **detected movement segments**, and **`◀ Move` / `Move ▶`** buttons to jump straight to each movement in the clip.
@@ -125,7 +125,7 @@ A dedicated offline/cloud video analysis engine (`src/v380/videoAnalyzer.js` + `
 - **Expanded "Now Playing" Card & Click-to-Locate**:
   - The currently playing clip expands into a glowing cyan spotlight card with an animated 3-bar **`NOW PLAYING` / `PAUSED`** equalizer pill, larger bright timestamp, live spec chips (date, `💾 Local MP4` / `☁️ Cloud Stream`, size, clip ID, speed, active `⚡ Amp` / `👁 Flow`), movement summary, live `00:04 / 00:18` timecode, and a real-time playback progress bar.
   - Click the **`📍` Now Playing title** beneath the video player to smoothly scroll the list straight back to the playing clip and flash-highlight it.
-- **Interactive 24-Hour Timeline & DVR Controls**: Stacked hourly Continuous (blue) vs. Motion/Event (amber) bar chart, playback speeds (`0.5×`–`4×`), **◀ Earlier / Later ▶** stepping, **Auto-Next**, **Jump Time** search, and **1-Click PCAP Token Refresh** (upload a short `.pcap` / `.pcapng` from PCAPdroid).
+- **Interactive 24-Hour Timeline & DVR Controls**: Stacked hourly Continuous (blue) vs. Motion/Event (amber) bar chart, playback speeds (`0.5×`–`4×`), **◀ Earlier / Later ▶** stepping, **Auto-Next**, and **Jump Time** search.
 
 ### 8. Live Camera Microphone Audio & Active Sound Source Indicators
 - **Real-Time 8 kHz Audio Monitoring**: Decrypts V380's `0x1a` G.711 A-law audio frames on the server, streams them over WebSocket, and decodes them in-browser using the Web Audio API with per-camera mute toggle, speaker volume slider, and live RMS audio level meter.
@@ -139,20 +139,20 @@ A dedicated offline/cloud video analysis engine (`src/v380/videoAnalyzer.js` + `
 
 ## Screenshots
 
-### Multi-Core Video Movement Analyzer, Target Lock, CapCut Smart Seekbar & Expanded "Now Playing" Card
-Batch local analysis (`💾 Local Only: On`, `80% Ultra`, `10×10 px`) scanning downloaded clips across parallel worker threads, locking onto a faint moving orb with the **Target Lock reticle & flight trail**, **CapCut-style `4.0×` zoomed seekbar** with `◀ Move / Move ▶` segment navigation, movement badges (`✦ Movement`, `— Still`, `✓ Saved`, `👁 Viewed`), and the **expanded cyan active clip card**:
-![Multi-Core Video Movement Analyzer and CapCut Seekbar](docs/screenshots/cloud-video-analyzer.png)
+### Multi-Core Video Movement Analyzer, Target Lock, Smart Seek Bar & Expanded "Now Playing" Card
+Batch local analysis (`💾 Local Only: On`, `80% Ultra`, `10×10 px`) scanning downloaded clips across parallel worker threads, locking onto a faint moving orb with the **Target Lock reticle & flight trail**, **`4.0×` zoomed Smart Seek Bar** with `◀ Move / Move ▶` segment navigation, movement badges (`✦ Movement`, `— Still`, `✓ Saved`, `👁 Viewed`), and the **expanded cyan active clip card**:
+![Multi-Core Video Movement Analyzer and Smart Seek Bar](docs/screenshots/cloud-video-analyzer.png)
 
 ### Configurable Hit Boxes / Exclude Clock Mask & `★ Favorites` Cross-Camera Playback Tab
 Left: **`📐 Hit Boxes` edit mode** showing the draggable red hatched **`Ignore 1` (`⏱ Exclude V380 Clock`)** mask over the top-right digital timestamp (auto-hides once you click `✓ Done Editing`). Right: **`★ Favorites (3)` tab** beside **Continuous** in **`All Cameras (3)`** mode listing bookmarked recordings across multiple dates (`2026-12-31`, `2026-12-30`, `2026-12-29`) and cameras:
 ![Hit Boxes Exclude Clock and Favorites Tab](docs/screenshots/cloud-hitboxes-and-favorites.png)
 
 ### Playback Motion Amplification (`✨ Phase-Based Riesz 7× HD`), Optical Flow & Physical Displacement Calibration
-Live **WebGL2 HD Motion Amplification** (`SD | HD`, `Phase-Based (Riesz)`, `Motion Warp`, `Vibration Map`, sliders, and pinhole **Peak ΔX** real-world displacement calibration `p`, `D`, `f`) + **Optical Flow** running right on a recorded clip alongside the CapCut zoomable seekbar and the expanded **`NOW PLAYING`** card showing active `⚡ Amp 7×` and `👁 Flow` chips:
+Live **WebGL2 HD Motion Amplification** (`SD | HD`, `Phase-Based (Riesz)`, `Motion Warp`, `Vibration Map`, sliders, and pinhole **Peak ΔX** real-world displacement calibration `p`, `D`, `f`) + **Optical Flow** running right on a recorded clip alongside the Zoomable Smart Seek Bar and the expanded **`NOW PLAYING`** card showing active `⚡ Amp 7×` and `👁 Flow` chips:
 ![Playback Motion Amplification and Optical Flow](docs/screenshots/cloud-playback-motion-amp.png)
 
 ### Floating, Draggable & Minimizable Cloud Playback Window Over Live Cameras
-Non-blocking floating Cloud Playback window hovering over the live camera grid and Vertical Tabs sidebar — with **`⬇ Download Day` / `⬇ Download All`**, **`📐 Exclude (1)`** (mask active while hidden), Target Lock, CapCut Seekbar (`3.0×`), and expanded active clip card:
+Non-blocking floating Cloud Playback window hovering over the live camera grid and Vertical Tabs sidebar — with **`⬇ Download Day` / `⬇ Download All`**, **`📐 Exclude (1)`** (mask active while hidden), Target Lock, Smart Seek Bar (`3.0×`), and expanded active clip card:
 ![Floating V380 24h Cloud Playback Window](docs/screenshots/floating-cloud-playback.png)
 
 ### Multi-Camera Live Dashboard, Vertical Tabs & Active Sound Source Indicators
@@ -235,14 +235,10 @@ Open **http://127.0.0.1:3000** in your browser.
 
 If you have an active V380 Cloud Storage / 24h Playback subscription:
 
-1. Install **PCAPdroid** (no root required) on the phone running the **V380 Pro** app.
-2. Start a capture targeting **V380 Pro**, open your camera in V380 Pro, tap **Replay → Cloud**, and tap any cloud clip for 2–3 seconds, then stop and save the `.pcap` file.
-3. In the dashboard, click **☁️ Cloud Playback → Token / PCAP Setup**, choose your `.pcap` file, and click **Import PCAP**.
-4. Your V380 Account ID, session token, list server, and playback server are extracted locally, encrypted with AES-256-GCM into `data/cloud.json`, and immediately ready for browsing, bulk downloading, video movement analysis, and MP4 playback.
+1. In the dashboard, click **☁️ Cloud Playback → Setup** and enter your V380 Cloud account credentials and server settings.
+2. Credentials are encrypted locally with **AES-256-GCM** into `data/cloud.json` and immediately ready for browsing, bulk downloading, video movement analysis, and MP4 playback.
 
-> **Tip — Permanent Local Archive & Fast Multi-Core Analysis:** Click **⬇ Download Day** or **⬇ Download All** to permanently archive recordings to `data/cloud_downloads/`. Once downloaded, recordings remain playable and browsable even after V380's 24-hour cloud loop deletes them (or if your cloud token expires), and turning on **💾 Local Only** analyzes your entire archive across up to 8 CPU worker threads with zero cloud traffic.
-
-> **Note on Token Expiry:** V380's cloud `access_token` is an account session token issued when you sign into V380 Pro. If you log out or V380 rotates your session, simply capture a fresh 2-second `.pcap` and re-upload it in **Token / PCAP Setup** (no server restart required).
+> **Tip — Permanent Local Archive & Fast Multi-Core Analysis:** Click **⬇ Download Day** or **⬇ Download All** to permanently archive recordings to `data/cloud_downloads/`. Once downloaded, recordings remain playable and browsable even after V380's 24-hour cloud loop deletes them (or if your cloud session expires), and turning on **💾 Local Only** analyzes your entire archive across up to 8 CPU worker threads with zero cloud traffic.
 
 ---
 
@@ -258,7 +254,7 @@ If you have an active V380 Cloud Storage / 24h Playback subscription:
 | `+` / `−` / `0` | Digital zoom in / zoom out / reset (`1.0×`) |
 | `Double-Click` / `Drag` | Toggle zoom (`2.5×` ↔ `1.0×`) and pan zoomed video |
 
-### Cloud Playback CapCut Smart Seekbar & List
+### Cloud Playback Smart Seek Bar & List
 
 | Control | Action |
 | --- | --- |
@@ -296,7 +292,6 @@ If you have an active V380 Cloud Storage / 24h Playback subscription:
 | `GET / DELETE /api/motion/events` | List or clear recorded motion events |
 | `GET /api/motion/events/:eventId/image.jpg` | Serve saved motion snapshot JPEG |
 | `GET / POST /api/cloud/config` | View sanitized cloud auth status (+ local archive device list) or save manual config |
-| `POST /api/cloud/import-pcap` | Upload `.pcap` / `.pcapng` to extract & save encrypted cloud auth |
 | `GET /api/cloud/:deviceId/dates` | List merged cloud + locally archived recording dates with saved counts |
 | `GET /api/cloud/:deviceId/clips?date=YYYY-MM-DD` | List merged cloud + local clips, 24h timeline, saved/viewed/favorite & analysis status |
 | `GET /api/cloud/:deviceId/clips/:clipId/video.mp4` | Stream or download (`?download=1`) local archive or cached H.264+AAC MP4 clip |
@@ -317,14 +312,14 @@ If you have an active V380 Cloud Storage / 24h Playback subscription:
 ```text
 ├── public/
 │   ├── index.html                   # Single-page dashboard, SVG GPU filter LUTs, floating Cloud Playback & modals
-│   ├── styles.css                   # Dark-mode responsive layout, CapCut seekbar, Now Playing card & HUD styles
+│   ├── styles.css                   # Dark-mode responsive layout, Smart Seek Bar, Now Playing card & HUD styles
 │   └── app.js                       # MSE/MJPEG player, WebGL2 Riesz/Warp/Vibration amp, Optical Flow, Hit Boxes & Cloud UI
 ├── src/
 │   ├── server.js                    # Express v5 REST API + multiplexed WebSocket server
 │   ├── cli-discover.js              # CLI UDP LAN scanner
 │   ├── storage/
 │   │   ├── cameraStore.js           # AES-256-GCM encrypted camera config store (data/cameras.json)
-│   │   ├── cloudStore.js            # AES-256-GCM encrypted Cloud auth store + PCAP extractor (data/cloud.json)
+│   │   ├── cloudStore.js            # AES-256-GCM encrypted Cloud auth store (data/cloud.json)
 │   │   ├── cloudDownloadStore.js    # Permanent MP4 archive, bulk downloader, Viewed/Favorites & disk self-heal
 │   │   ├── cloudAnalysisStore.js    # Multi-core worker pool orchestrator & persistent movement analysis cache
 │   │   └── motionStore.js           # Rolling 60-event live motion log & JPEG snapshot storage (data/motion/)
@@ -359,7 +354,7 @@ npm test
 The 20-test automated suite spins up mock encrypted V380 cameras, mock V380 Cloud HTTP/TCP servers, synthetic H.264/MP4 test scenes, and a live Express/WebSocket server to verify:
 - QR parsing, double-AES password encryption, and v31+ frame/audio decryption
 - Multi-camera fMP4 & MJPEG streaming, PTZ/Recalibrate/Light/IR opcodes, G.711 A-law mic streaming, and persistent drag-reordering + Local Webcam sources
-- PCAP token extraction, AES-256-GCM cloud credential storage, and Cloud Playback MP4 remuxing + disk caching
+- AES-256-GCM cloud credential storage and Cloud Playback MP4 remuxing + disk caching
 - Resumable bulk downloads (`Download Day` / `Download All`), offline/post-24h local archive browsing & self-healing disk discovery, and cross-date/cross-camera Bookmarks & Favorites playback
 - Dual-channel Video Analyzer detection of ultra-slow drifting orbs, brief fast-moving translucent orbs across patterned curtains, fragmented orbs (`r=2` gap bridging), ROI Include/Exclude Hit Boxes, Min Size filtering, and rejection of uneven wall flicker & blinking V380 digital clocks
 
